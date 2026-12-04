@@ -1,475 +1,587 @@
-let mockedFetch = jest.fn();
-jest.mock('fetch-ponyfill', () => {
-    return () => ({fetch: mockedFetch})
-});
-const Response = jest.requireActual('fetch-ponyfill')().Response;
-mockedFetch = jest.mocked(mockedFetch, true);
-
 import {Sirix, sirixInit} from "../src/sirix";
 import Database from "../src/database";
-import {DBType, MetaType} from "../src/info";
 import Resource from "../src/resource";
-import {Insert} from "../src/constants";
-import {token, resourceQuery} from "./data"
+import {DBType, MetaType} from "../src/info";
+import {ServerErrorType, SirixClientError} from "../src/constants";
+import {ContractServer, startContractServer} from "./support/contractServer";
+import {
+    expectServerError,
+    metadataNode,
+    resourceQuery,
+    rollingEtag,
+    rollingHashHex
+} from "./support/fixtures";
 
+let server: ContractServer;
+let sirix: Sirix;
+let db: Database;
+let resource: Resource;
 
-describe('test Resource class', () => {
-    let sirix: Sirix;
-    let db: Database;
-    let resource: Resource;
-
-    beforeEach(async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo,
-                                                  requestInit: RequestInit): Promise<Response> => {
-            return new Response(JSON.stringify(token), {status: 200});
-        });
-        sirix = await sirixInit("http://localhost:9443",
-            {username: "admin", password: "admin"});
-        db = sirix.database("testing", DBType.JSON);
-        resource = db.resource('test');
-    });
-    afterEach(async () => {
-        sirix.shutdown();
-    });
-
-    test('Resource.create()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test");
-            expect(requestInit.method).toEqual("PUT");
-            expect(requestInit.body).toEqual("[]");
-            return new Response('[]', {status: 200});
-        });
-        const res = await resource.create('[]');
-        expect(await res.json()).toEqual([]);
-    });
-
-    test('Resource.query()', async () => {
-        const url = new URL("http://localhost:9443/testing/test");
-        url.searchParams.append("query", resourceQuery)
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual(url.toString());
-            expect(requestInit.method).toEqual("GET");
-            return new Response(JSON.stringify({"rest": [6]}), {status: 200});
-        });
-        const res = await resource.query({query: resourceQuery});
-        expect(res).toEqual({"rest": [6]});
-    });
-
-    test('Resource.delete()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test");
-            expect(requestInit.method).toEqual("DELETE");
-            return new Response(null, {status: 200});
-        });
-        await resource.delete(null, null);
-    });
-
-    test('Resource.delete() non-existent', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(null, {status: 500});
-        });
-        try {
-            await resource.delete(null, null);
-            // we should have already thrown an error
-            expect(true).toBe(false);
-        } catch {
-        }
-    });
-
-    test('Resource.read()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response("[]", {status: 200});
-        });
-        const res = await resource.read({});
-        expect(res).toEqual([]);
-    });
-
-    test('Resource.getEtag()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response(null, {status: 200, headers: {"etag": "blah"}});
-        });
-        const etag = await resource.getEtag(1);
-        expect(etag).toEqual("blah");
-    });
-
-    test('Resource.getEtag() non-existent', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(null, {status: 500});
-        });
-        try {
-            await resource.getEtag(2);
-            // an error should've been thrown already
-            expect(true).toEqual(false);
-        } catch {
-        }
-    });
-
-    /*    test('Resource.delete() by nodeId', async () => {
-            await resource.create('[]');
-            await resource.delete(1, null);
-            const res = await resource.delete(1, null);
-            expect(res.ok).toBeFalsy();
-        });
-
-        test('Resource.delete() with etag', async () => {
-            await resource.create('[]');
-            const etag = await resource.getEtag(1);
-            await resource.delete(1, etag);
-            const res = await resource.delete(1, null);
-            await expect(res.ok).toBeFalsy();
-        });
-    */
-    test('Resource.update() with etag', async () => {
-        const etag = "blah";
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.body).toEqual('{}');
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test?nodeId=1&insert=asFirstChild");
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual(etag);
-            return new Response(null, {status: 200});
-        });
-        await resource.update({nodeId: 1, data: '{}', etag});
-    });
-
-    test('Resource.update() by nodeId', async () => {
-        const etag = "blah";
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(null, {status: 200, headers: {etag}});
-        });
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.body).toEqual('{}');
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test?nodeId=1&insert=asFirstChild");
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual(etag);
-            return new Response(null, {status: 200});
-        });
-        await resource.update({nodeId: 1, data: '{}'});
-    });
-
-    test('Resource.update() non-existent', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(null, {status: 200, headers: {etag: "blah"}});
-        });
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(null, {status: 500});
-        });
-        try {
-            await resource.update({nodeId: 2, data: '{}'});
-            // an error should've already been thrown
-            expect(true).toEqual(false);
-        } catch {
-        }
-    });
-
-    test('Resource.readWithMetadata({})', async () => {
-        const metadata = {
-            "metadata": {
-                "nodeKey": 1,
-                "hash": 54776712958846245656800940890181827689,
-                "type": "ARRAY",
-                "descendantCount": 0,
-                "childCount": 0,
+beforeEach(async () => {
+    server = await startContractServer({
+        resources: {
+            "/testing/test": {
+                body: [{a: 1}, {a: 2}, {a: 3}, {a: 4}],
+                nodeKeys: [0, 1, 2, 3, 4, 5],
+                pages: {
+                    // The initial page is a bare value; a continuation page
+                    // carrying startNodeKey is wrapped as {"value": …}.
+                    initial: [{a: 1}, {a: 2}],
+                    "4": {value: [{a: 3}, {a: 4}]},
+                },
             },
-            // @ts-ignore
-            "value": [],
-        };
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test?revision=1&withMetadata=true");
-            return new Response(JSON.stringify(metadata), {status: 200});
-        });
-        const res = await resource.readWithMetadata({revision: 1});
-        expect(res).toEqual(metadata);
+            "/testing/hashed": {etag: rollingEtag, nodeKeys: [0, 1, 2, 3], body: [{a: 1}]},
+        },
+    });
+    sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+    db = sirix.database("testing", DBType.JSON);
+    resource = db.resource("test");
+    server.reset();
+});
+
+afterEach(async () => {
+    sirix.shutdown();
+    await server.stop();
+});
+
+describe("pagination cursor (TSC-101)", () => {
+    test("sends startNodeKey and never the retired name", async () => {
+        await resource.read({nextTopLevelNodes: 10, startNodeKey: 5});
+        expect(server.last.query.get("nextTopLevelNodes")).toBe("10");
+        expect(server.last.query.get("startNodeKey")).toBe("5");
+        expect(server.last.url).not.toContain("lastTopLevelNodeKey");
     });
 
-    test('Resource.readWithMetadata({metaType: MetaType.KEY})',
-        async () => {
-            const metadata = {
-                "metadata": {"nodeKey": 1},
-                "value": [
-                    {
-                        "metadata": {"nodeKey": 2},
-                        "value": [
-                            {
-                                "key": "test",
-                                "metadata": {"nodeKey": 3},
-                                "value": {"metadata": {"nodeKey": 4}, "value": "dict"}
-                            }
-                        ]
-                    }
-                ]
-            };
-            mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-                expect(requestInfo).toEqual("http://localhost:9443/testing/test?withMetadata=nodeKey");
-                return new Response(JSON.stringify(metadata), {status: 200});
-            });
-            const res = await resource.readWithMetadata(
-                {metaType: MetaType.KEY});
-            expect(res).toEqual(metadata);
-        });
-
-    test('Resource.readWithMetadata({metaType: MetaType.KEYAndCHILD})',
-        async () => {
-            const metadata = {
-                "metadata": {"childCount": 1, "nodeKey": 1},
-                "value": [{"metadata": {"childCount": 0, "nodeKey": 2}, "value": {}}]
-            };
-            mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-                expect(requestInfo).toEqual("http://localhost:9443/testing/test?withMetadata=nodeKeyAndChildCount");
-                return new Response(JSON.stringify(metadata), {status: 200});
-            });
-            const res = await resource.readWithMetadata(
-                {metaType: MetaType.KEYAndChild});
-            expect(res).toEqual(metadata);
-        });
-
-    test('resource.history()', async () => {
-        const data = {
-            history: [{}, {}, {}]
-        };
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test/history");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await resource.history();
-        expect(res).toEqual(data.history);
+    test("pages forward without ever emitting the retired name", async () => {
+        await resource.read({nextTopLevelNodes: 2});
+        await resource.read({nextTopLevelNodes: 2, startNodeKey: 4});
+        const [first, second] = server.byMethod("GET");
+        expect(first.query.has("startNodeKey")).toBe(false);
+        expect(second.query.get("startNodeKey")).toBe("4");
+        server.requests.forEach(r => expect(r.url).not.toContain("lastTopLevelNodeKey"));
     });
 
-    test('Resource.diff()', async () => {
-        const diff = [{
-            "insert": {
-                "data": "{}",
-                "depth": 2,
-                "deweyID": "1.3.3",
-                "insertPosition": "asFirstChild",
-                "insertPositionNodeKey": 1,
-                "nodeKey": 2,
-                "type": "jsonFragment"
-            }
-        }
-        ];
-        const data = {diffs: diff}
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test/diff?startNodeKey=1&maxDepth=4&first-revision=1&second-revision=2");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await resource.diff(1, 2,
-            {nodeId: 1, maxLevel: 4});
-        expect(res).toEqual(data);
+    test("an initial page is bare and a continuation page is wrapped", async () => {
+        const initial = await resource.read({nextTopLevelNodes: 2});
+        const next = await resource.read({nextTopLevelNodes: 2, startNodeKey: 4});
+        expect(initial).toEqual([{a: 1}, {a: 2}]);
+        expect(next).toEqual({value: [{a: 3}, {a: 4}]});
     });
 
-    test('Resource.exists() returns true', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test");
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response(null, {status: 200});
-        });
-        const result = await resource.exists();
-        expect(result).toBe(true);
+    test("read() cannot emit the retired name even when a caller supplies it", async () => {
+        // read() builds its query string from a fixed set of options, so an
+        // unknown key is dropped rather than forwarded: there is no code path
+        // from read() to the retired spelling.
+        await resource.read({nextTopLevelNodes: 2, lastTopLevelNodeKey: 4} as never);
+        expect(server.last.url).not.toContain("lastTopLevelNodeKey");
+        expect(server.last.query.get("nextTopLevelNodes")).toBe("2");
     });
 
-    test('Resource.exists() throws for 404', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response("not found", {status: 404});
-        });
-        try {
-            await resource.exists();
-            expect(true).toBe(false);
-        } catch (e) {
-            expect(e.status).toBe(404);
-        }
+    test("the pass-through query path refuses the retired name", async () => {
+        // query() forwards a caller's parameter object verbatim, so that path
+        // needs its own guard; it refuses rather than letting the server 400.
+        await expect(
+            resource.query({query: ".", lastTopLevelNodeKey: 4} as never)
+        ).rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
     });
 
-    test('Resource.read() with revision number', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test?revision=3&prettyPrint=false");
-            return new Response('{"foo":"bar"}', {status: 200});
+    test("the server refuses the retired name, so the guard is not cosmetic", async () => {
+        // Reach past the client's own guard to prove the contract server —
+        // and the real server it mirrors — rejects the old spelling.
+        const res = await fetch(`${server.uri}/testing/test?nextTopLevelNodes=2&lastTopLevelNodeKey=4`);
+        expect(res.status).toBe(400);
+        await expect(res.json()).resolves.toEqual({
+            statusCode: 400,
+            message: "Query parameter 'lastTopLevelNodeKey' is no longer supported; use 'startNodeKey' instead.",
         });
-        const res = await resource.read({revision: 3});
-        expect(res).toEqual({foo: "bar"});
+    });
+});
+
+describe("zero-valued parameters (TSC-102)", () => {
+    test("nodeId 0 addresses the document root instead of being dropped", async () => {
+        await resource.read({nodeId: 0});
+        expect(server.last.query.get("nodeId")).toBe("0");
     });
 
-    test('Resource.read() with revision timestamp', async () => {
-        const date = new Date("2020-06-15T10:00:00.000Z");
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("revision-timestamp=2020-06-15T10%3A00%3A00.000Z");
-            return new Response('{"foo":"bar"}', {status: 200});
-        });
-        const res = await resource.read({revision: date});
-        expect(res).toEqual({foo: "bar"});
+    test("startNodeKey 0 is sent, because it is not the same as omitting it", async () => {
+        await resource.read({nextTopLevelNodes: 2, startNodeKey: 0});
+        expect(server.last.query.get("startNodeKey")).toBe("0");
     });
 
-    test('Resource.read() with revision range (numbers)', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("start-revision=1");
-            expect(requestInfo).toContain("end-revision=5");
-            return new Response('[]', {status: 200});
-        });
-        const res = await resource.read({revision: [1, 5]});
-        expect(res).toEqual([]);
+    test("maxLevel 0 and maxChildren 0 are sent", async () => {
+        await resource.read({maxLevel: 0, maxChildren: 0, numberOfNodes: 0});
+        expect(server.last.query.get("maxLevel")).toBe("0");
+        expect(server.last.query.get("maxChildren")).toBe("0");
+        expect(server.last.query.get("numberOfNodes")).toBe("0");
     });
 
-    test('Resource.read() with revision range (dates)', async () => {
-        const start = new Date("2020-01-01T00:00:00.000Z");
-        const end = new Date("2020-12-31T23:59:59.000Z");
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("start-revision-timestamp=2020-01-01T00%3A00%3A00.000Z");
-            expect(requestInfo).toContain("end-revision-timestamp=2020-12-31T23%3A59%3A59.000Z");
-            return new Response('[]', {status: 200});
-        });
-        const res = await resource.read({revision: [start, end]});
-        expect(res).toEqual([]);
+    test("a read with no options still sends prettyPrint=false and nothing else", async () => {
+        await resource.read();
+        expect(server.last.search).toBe("prettyPrint=false");
     });
 
-    test('Resource.read() with nodeId and maxLevel', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("nodeId=5");
-            expect(requestInfo).toContain("maxLevel=2");
-            return new Response('{"nested":"value"}', {status: 200});
-        });
-        const res = await resource.read({nodeId: 5, maxLevel: 2});
-        expect(res).toEqual({nested: "value"});
+    test("an explicit prettyPrint wins over the default", async () => {
+        await resource.read({prettyPrint: true});
+        expect(server.last.query.get("prettyPrint")).toBe("true");
+    });
+});
+
+describe("metadata reads (TSC-103, TSC-108)", () => {
+    test("sends the canonical withMetaData spelling", async () => {
+        await resource.readWithMetadata({nodeId: 2});
+        expect(server.last.query.get("withMetaData")).toBe("true");
+        expect(server.last.url).not.toContain("withMetadata=");
     });
 
-    test('Resource.read() with undefined input', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test?prettyPrint=false");
-            return new Response('[]', {status: 200});
-        });
-        const res = await resource.read(undefined);
-        expect(res).toEqual([]);
+    test("honours an explicit metadata mode", async () => {
+        await resource.readWithMetadata({metaType: MetaType.KEYAndChild});
+        expect(server.last.query.get("withMetaData")).toBe("nodeKeyAndChildCount");
     });
 
-    test('Resource.read() with nextTopLevelNodes and startNodeKey', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("nextTopLevelNodes=10");
-            expect(requestInfo).toContain("startNodeKey=5");
-            return new Response('[]', {status: 200});
+    test("a fused member keeps its name and its value is the child array", async () => {
+        sirix.shutdown();
+        await server.stop();
+        server = await startContractServer({resources: {"/testing/test": {body: metadataNode, nodeKeys: [2]}}});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        resource = sirix.database("testing", DBType.JSON).resource("test");
+        const typed = await resource.readWithMetadata({nodeId: 2});
+        expect(typed).toMatchObject({
+            metadata: {hash: "1977654af725e09e"},
+            value: [{key: "a", metadata: {type: "OBJECT_NAMED_NUMBER"}, value: 1}],
         });
-        const res = await resource.read({nextTopLevelNodes: 10, startNodeKey: 5});
-        expect(res).toEqual([]);
+    });
+});
+
+describe("revision selection (TSC-108)", () => {
+    test("a revision number is sent as revision", async () => {
+        await resource.read({revision: 3});
+        expect(server.last.query.get("revision")).toBe("3");
     });
 
-    test('Resource.read() pages with startNodeKey and never sends lastTopLevelNodeKey', async () => {
-        const urls: string[] = [];
-        for (const body of ['[1]', '[2]', '[3]']) {
-            mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo): Promise<Response> => {
-                urls.push(requestInfo as string);
-                return new Response(body, {status: 200});
-            });
-        }
-        const page1 = await resource.read({nextTopLevelNodes: 10});
-        const page2 = await resource.read({nextTopLevelNodes: 10, startNodeKey: 11});
-        const page3 = await resource.read({nextTopLevelNodes: 10, startNodeKey: 21});
-        expect([page1, page2, page3]).toEqual([[1], [2], [3]]);
-        expect(urls[0]).not.toContain("startNodeKey");
-        expect(urls[1]).toContain("startNodeKey=11");
-        expect(urls[2]).toContain("startNodeKey=21");
-        urls.forEach(u => expect(u).not.toContain("lastTopLevelNodeKey"));
+    test("a date is sent as revision-timestamp", async () => {
+        await resource.read({revision: new Date("2026-01-09T15:30:00.000Z")});
+        expect(server.last.query.get("revision-timestamp")).toBe("2026-01-09T15:30:00.000Z");
     });
 
-    test('Resource.diff() with Date revisions', async () => {
-        const date1 = new Date("2020-01-01T00:00:00.000Z");
-        const date2 = new Date("2020-06-01T00:00:00.000Z");
-        const data = {diffs: [] as any[]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("first-revision=2020-01-01T00%3A00%3A00.000Z");
-            expect(requestInfo).toContain("second-revision=2020-06-01T00%3A00%3A00.000Z");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await resource.diff(date1, date2);
-        expect(res).toEqual(data);
+    test("a numeric range is sent as start-revision and end-revision", async () => {
+        await resource.read({revision: [1, 2]});
+        expect(server.last.query.get("start-revision")).toBe("1");
+        expect(server.last.query.get("end-revision")).toBe("2");
     });
 
-    test('Resource.diff() with includeData', async () => {
-        const data = {diffs: [] as any[]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("include-data=true");
-            expect(requestInfo).toContain("first-revision=1");
-            expect(requestInfo).toContain("second-revision=2");
-            return new Response(JSON.stringify(data), {status: 200});
+    test("a date range is sent as the timestamp pair", async () => {
+        await resource.read({
+            revision: [new Date("2026-01-01T00:00:00.000Z"), new Date("2026-02-01T00:00:00.000Z")]
         });
-        const res = await resource.diff(1, 2, {includeData: true});
-        expect(res).toEqual(data);
+        expect(server.last.query.get("start-revision-timestamp")).toBe("2026-01-01T00:00:00.000Z");
+        expect(server.last.query.get("end-revision-timestamp")).toBe("2026-02-01T00:00:00.000Z");
     });
 
-    test('Resource.delete() with nodeId auto-fetches etag', async () => {
-        const etag = "auto-etag";
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response(null, {status: 200, headers: {"etag": etag}});
-        });
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.method).toEqual("DELETE");
-            expect(requestInfo).toContain("nodeId=5");
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual(etag);
-            return new Response(null, {status: 200});
-        });
-        await resource.delete(5, null);
+    test("a mixed range is refused rather than sent as a conflicting selection", async () => {
+        await expect(resource.read({revision: [1, new Date()] as never}))
+            .rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
+    });
+});
+
+describe("diff (TSC-104)", () => {
+    test("sends integer revisions", async () => {
+        await resource.diff(1, 2);
+        expect(server.last.path).toBe("/testing/test/diff");
+        expect(server.last.query.get("first-revision")).toBe("1");
+        expect(server.last.query.get("second-revision")).toBe("2");
     });
 
-    test('Resource.delete() with nodeId and explicit etag', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.method).toEqual("DELETE");
-            expect(requestInfo).toContain("nodeId=3");
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual("explicit-etag");
-            return new Response(null, {status: 200});
-        });
-        await resource.delete(3, "explicit-etag");
+    test("never sends an ISO timestamp, which the server answers with 400", async () => {
+        await resource.diff(new Date("2026-01-01T12:00:00Z"), new Date("2026-01-03T00:00:00Z"));
+        const diff = server.byMethod("GET").find(r => r.path.endsWith("/diff"))!;
+        expect(diff.query.get("first-revision")).toBe("1");
+        expect(diff.query.get("second-revision")).toBe("2");
+        expect(diff.url).not.toContain("T12%3A00");
     });
 
-    test('Resource.create() with resourceParams', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("hashType=ROLLING");
-            expect(requestInfo).toContain("useDeweyIDs=true");
-            expect(requestInit.method).toEqual("PUT");
-            return new Response('{}', {status: 200});
-        });
-        await resource.create('{}', {hashType: "ROLLING", useDeweyIDs: true});
+    test("resolves dates through history, newest revision at or before each date", async () => {
+        await resource.diff(new Date("2026-01-01T12:00:00Z"), new Date("2026-01-03T00:00:00Z"));
+        expect(server.byMethod("GET").map(r => r.path))
+            .toEqual(["/testing/test/history", "/testing/test/diff"]);
     });
 
-    test('Resource.update() with explicit insert position', async () => {
-        const etag = "etag-val";
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/test?nodeId=1&insert=asRightSibling");
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual(etag);
-            expect(requestInit.body).toEqual('{"key":"val"}');
-            return new Response(null, {status: 200});
-        });
-        await resource.update({nodeId: 1, data: '{"key":"val"}', insert: Insert.RIGHT, etag});
+    test("rejects a date no revision precedes, instead of letting the server 400", async () => {
+        await expect(resource.diff(new Date("2020-01-01T00:00:00Z"), 2))
+            .rejects.toThrow(/at or before 2020-01-01/);
+        expect(server.byMethod("GET").some(r => r.path.endsWith("/diff"))).toBe(false);
     });
 
-    test('Resource.getEtag() returns undefined when no etag header', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(null, {status: 200});
-        });
-        const etag = await resource.getEtag(1);
-        expect(etag).toBeUndefined();
+    test("rejects first >= second before issuing a request", async () => {
+        await expect(resource.diff(2, 2)).rejects.toBeInstanceOf(SirixClientError);
+        await expect(resource.diff(3, 2)).rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
     });
 
-    test('Resource.read() parses XML response for XML-type resources', async () => {
-        // Behavioral: XML resources are parsed into a DOM Document, not JSON
-        const xmlDb = sirix.database("xmldb", DBType.XML);
-        const xmlResource = xmlDb.resource("xmltest");
+    test("rejects a revision below 1, which the schema forbids", async () => {
+        await expect(resource.diff(0, 2)).rejects.toThrow(/at least 1/);
+        expect(server.requests).toHaveLength(0);
+    });
 
-        mockedFetch.mockImplementationOnce(async (): Promise<Response> => {
-            return new Response(
-                '<root><child attr="val">text</child></root>',
-                {status: 200});
+    test("maps nodeId to startNodeKey and maxLevel to maxDepth", async () => {
+        await resource.diff(1, 2, {nodeId: 3, maxLevel: 4, includeData: true});
+        expect(server.last.query.get("startNodeKey")).toBe("3");
+        expect(server.last.query.get("maxDepth")).toBe("4");
+        expect(server.last.query.get("include-data")).toBe("true");
+    });
+
+    test("sends include-data=false when the caller asks for it", async () => {
+        await resource.diff(1, 2, {includeData: false});
+        expect(server.last.query.get("include-data")).toBe("false");
+    });
+});
+
+describe("conditional-write token (TSC-105)", () => {
+    test("getEtag returns undefined for a resource that stores no hashes", async () => {
+        await expect(resource.getEtag(2)).resolves.toBeUndefined();
+    });
+
+    test("getEtag returns the token of a hashed resource verbatim", async () => {
+        await expect(db.resource("hashed").getEtag(2)).resolves.toBe(rollingEtag);
+    });
+
+    test("getEtag always sends Accept, because the server 500s without it", async () => {
+        await resource.getEtag(2);
+        expect(server.last.headers.accept).toBe("application/json");
+    });
+
+    test("getEtag reports whether the resource stores hashes", async () => {
+        await expect(resource.getEtag()).resolves.toBeUndefined();
+        await expect(db.resource("hashed").getEtag()).resolves.toBe(rollingEtag);
+    });
+
+    test("an update on a hashless resource sends no precondition header at all", async () => {
+        await resource.update({nodeId: 2, data: JSON.stringify({z: 1})});
+        const post = server.byMethod("POST")[0];
+        expect(post.headers["if-match"]).toBeUndefined();
+        expect(post.headers["etag"]).toBeUndefined();
+        expect(JSON.stringify(post.headers)).not.toContain("undefined");
+    });
+
+    test("an update on a hashed resource sends the token as If-Match", async () => {
+        await db.resource("hashed").update({nodeId: 2, data: JSON.stringify({z: 1})});
+        const post = server.byMethod("POST")[0];
+        expect(post.headers["if-match"]).toBe(rollingEtag);
+    });
+
+    test("the hexadecimal metadata.hash is never sent as a precondition", async () => {
+        await db.resource("hashed").update({nodeId: 2, data: JSON.stringify({z: 1})});
+        const post = server.byMethod("POST")[0];
+        expect(post.headers["if-match"]).not.toBe(rollingHashHex);
+    });
+
+    test("a stale token surfaces the server's refusal", async () => {
+        await expect(
+            db.resource("hashed").update({nodeId: 2, data: "{}", etag: "1"})
+        ).rejects.toThrow(/changed the resource in the meantime/);
+    });
+
+    test("a caller-supplied token is used without a HEAD lookup", async () => {
+        await db.resource("hashed").update({nodeId: 2, data: "{}", etag: rollingEtag});
+        expect(server.byMethod("HEAD")).toHaveLength(0);
+    });
+});
+
+describe("updates (TSC-106)", () => {
+    test("always sends an insertion mode", async () => {
+        await resource.update({nodeId: 2, data: "{}"});
+        expect(server.byMethod("POST")[0].query.get("insert")).toBe("asFirstChild");
+    });
+
+    test("honours an explicit mode", async () => {
+        const {Insert} = await import("../src/constants");
+        await resource.update({nodeId: 2, data: "{}", insert: Insert.RIGHT});
+        expect(server.byMethod("POST")[0].query.get("insert")).toBe("asRightSibling");
+    });
+
+    test("carries commitMessage and commitTimestamp (TSC-203)", async () => {
+        await resource.update({
+            nodeId: 2, data: "{}",
+            commitMessage: "added z", commitTimestamp: "2026-01-09T15:30:00Z"
         });
+        const post = server.byMethod("POST")[0];
+        expect(post.query.get("commitMessage")).toBe("added z");
+        expect(post.query.get("commitTimestamp")).toBe("2026-01-09T15:30:00Z");
+    });
 
-        const doc = await xmlResource.read({});
-        // @ts-ignore - accessing DOM Document properties
-        expect(doc.documentElement.tagName).toEqual("root");
-        // @ts-ignore
-        expect(doc.documentElement.childNodes[0].tagName).toEqual("child");
-        // @ts-ignore
-        expect(doc.documentElement.childNodes[0].getAttribute("attr")).toEqual("val");
-        // @ts-ignore
-        expect(doc.documentElement.childNodes[0].textContent).toEqual("text");
+    test("an update of node 0 is sent as nodeId=0", async () => {
+        await resource.update({nodeId: 0, data: "{}"});
+        expect(server.byMethod("POST")[0].query.get("nodeId")).toBe("0");
+    });
+});
+
+describe("delete (TSC-105)", () => {
+    test("a whole-resource delete sends no nodeId and no precondition", async () => {
+        await resource.delete();
+        const del = server.byMethod("DELETE")[0];
+        expect(del.query.has("nodeId")).toBe(false);
+        expect(del.headers["if-match"]).toBeUndefined();
+    });
+
+    test("a subtree delete reads the token first", async () => {
+        await db.resource("hashed").delete(2);
+        expect(server.byMethod("HEAD")).toHaveLength(1);
+        expect(server.byMethod("DELETE")[0].headers["if-match"]).toBe(rollingEtag);
+    });
+
+    test("a subtree delete of a hashless resource sends no header", async () => {
+        await resource.delete(2);
+        const del = server.byMethod("DELETE")[0];
+        expect(del.query.get("nodeId")).toBe("2");
+        expect(del.headers["if-match"]).toBeUndefined();
+    });
+
+    test("deleting node 0 narrows the delete instead of removing the resource", async () => {
+        await resource.delete(0);
+        expect(server.byMethod("DELETE")[0].query.get("nodeId")).toBe("0");
+    });
+});
+
+describe("history (TSC-210)", () => {
+    test("returns the entries newest first", async () => {
+        const commits = await resource.history();
+        expect(commits.map(c => c.revision)).toEqual([2, 1]);
+    });
+
+    test("keeps the microsecond timestamp as a string", async () => {
+        const commits = await resource.history();
+        expect(commits[0].revisionTimestamp).toBe("2026-01-02T00:00:00.000002Z");
+    });
+
+    test("sends the revisions limit", async () => {
+        await resource.history({revisions: 1});
+        expect(server.last.query.get("revisions")).toBe("1");
+    });
+
+    test("sends an explicit range", async () => {
+        await resource.history({startRevision: 1, endRevision: 2});
+        expect(server.last.query.get("startRevision")).toBe("1");
+        expect(server.last.query.get("endRevision")).toBe("2");
+    });
+
+    test("refuses a half-given range, which the server cannot interpret", async () => {
+        await expect(resource.history({startRevision: 1}))
+            .rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
+    });
+});
+
+describe("revert (TSC-201)", () => {
+    test("posts the body and returns the new revision", async () => {
+        await expect(resource.revert({targetRevision: 1}))
+            .resolves.toEqual({revision: 3, previousHead: 2});
+        expect(server.last.path).toBe("/testing/test/revert");
+        expect(server.last.method).toBe("POST");
+        expect(JSON.parse(server.last.body)).toEqual({targetRevision: 1});
+        expect(server.last.search).toBe("");
+    });
+
+    test("carries expectedHead and message", async () => {
+        await resource.revert({targetRevision: 1, expectedHead: 2, message: "undo"});
+        expect(JSON.parse(server.last.body))
+            .toEqual({targetRevision: 1, expectedHead: 2, message: "undo"});
+    });
+
+    test("a stale expectedHead is reported as a conflict, not a generic failure", async () => {
+        const err = await expectServerError(
+            resource.revert({targetRevision: 1, expectedHead: 1}));
+        expect(err.status).toBe(409);
+        expect(err.errorType).toBe(ServerErrorType.Conflict);
+    });
+});
+
+describe("pathSummary (TSC-202)", () => {
+    test("reads the summary", async () => {
+        await expect(resource.pathSummary()).resolves.toEqual({
+            pathSummary: [{nodeKey: 1, path: "/[]", references: 1, level: 1}]
+        });
+        expect(server.last.path).toBe("/testing/test/pathSummary");
+    });
+
+    test("sends a revision when given", async () => {
+        await resource.pathSummary(1);
+        expect(server.last.query.get("revision")).toBe("1");
+    });
+});
+
+describe("resource query (TSC-209)", () => {
+    test("sends the query and the result window", async () => {
+        await resource.query({query: resourceQuery, startResultSeqIndex: 0, endResultSeqIndex: 9});
+        expect(server.last.query.get("query")).toBe(resourceQuery);
+        expect(server.last.query.get("startResultSeqIndex")).toBe("0");
+        expect(server.last.query.get("endResultSeqIndex")).toBe("9");
+    });
+
+    test("an empty result is the rest envelope, not a failure", async () => {
+        await expect(resource.query({query: resourceQuery})).resolves.toEqual({rest: []});
+    });
+});
+
+describe("create (TSC-107, TSC-207)", () => {
+    test("sends no hashType unless the caller passes one", async () => {
+        await resource.create("[]");
+        expect(server.last.search).toBe("");
+        expect(server.last.url).not.toContain("hashType");
+    });
+
+    test("sends an explicit hashType", async () => {
+        await resource.create("[]", {hashType: "ROLLING"});
+        expect(server.last.query.get("hashType")).toBe("ROLLING");
+    });
+
+    test("never sends the dead hashKind parameter", async () => {
+        await resource.create("[]", {hashType: "ROLLING", useDeweyIDs: true});
+        expect(server.last.url).not.toContain("hashKind");
+    });
+
+    test("createOnly sends If-None-Match: *", async () => {
+        await db.resource("fresh").create("[]", {createOnly: true});
+        expect(server.last.headers["if-none-match"]).toBe("*");
+    });
+
+    test("createOnly on an existing resource is a precondition failure", async () => {
+        const err = await expectServerError(resource.create("[]", {createOnly: true}));
+        expect(err.status).toBe(412);
+        expect(err.errorType).toBe(ServerErrorType.PreconditionFailed);
+    });
+
+    test("replaceOnly sends If-Match: *", async () => {
+        await resource.create("[]", {replaceOnly: true});
+        expect(server.last.headers["if-match"]).toBe("*");
+    });
+
+    test("createOnly and replaceOnly together are refused before sending", async () => {
+        await expect(resource.create("[]", {createOnly: true, replaceOnly: true}))
+            .rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
+    });
+});
+
+describe("delete parameter handling (TSC-105)", () => {
+    test("an explicit null nodeId removes the whole resource", async () => {
+        await resource.delete(null);
+        expect(server.last.method).toBe("DELETE");
+        expect(server.last.query.has("nodeId")).toBe(false);
+        // No token is read, because there is no node to read one for.
+        expect(server.byMethod("HEAD")).toHaveLength(0);
+    });
+
+    test("the positional node and token delete only node 2", async () => {
+        await resource.delete(2, "4242");
+        expect(server.byMethod("DELETE")[0].query.get("nodeId")).toBe("2");
+        expect(server.byMethod("HEAD")).toHaveLength(0);
+        expect(server.last.headers["if-match"]).toBe("4242");
+    });
+
+    test("a positional null token reads the node token before deletion", async () => {
+        await db.resource("hashed").delete(2, null);
+        expect(server.byMethod("HEAD")).toHaveLength(1);
+        expect(server.byMethod("DELETE")[0].query.get("nodeId")).toBe("2");
+        expect(server.byMethod("DELETE")[0].headers["if-match"]).toBe(rollingEtag);
+    });
+
+    test("an update with an explicit etag reads no token first", async () => {
+        await resource.update({nodeId: 2, data: "{}", etag: "4242"});
+        expect(server.byMethod("HEAD")).toHaveLength(0);
+        expect(server.byMethod("POST")[0].headers["if-match"]).toBe("4242");
+    });
+});
+
+describe("resolving a date to a revision (TSC-104)", () => {
+    /** A history whose timestamps are exactly the instants under test. */
+    async function withHistory(history: { revision: number, revisionTimestamp: string }[]) {
+        await server.stop();
+        server = await startContractServer({
+            resources: {
+                "/testing/test": {
+                    nodeKeys: [0, 1, 2, 3],
+                    history: history.map(c => ({...c, author: "admin", commitMessage: ""})),
+                }
+            },
+        });
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        resource = sirix.database("testing", DBType.JSON).resource("test");
+        server.reset();
+    }
+
+    test("a date equal to a commit timestamp selects that revision", async () => {
+        await withHistory([
+            {revision: 2, revisionTimestamp: "2026-02-01T00:00:00.000000Z"},
+            {revision: 1, revisionTimestamp: "2026-01-01T00:00:00.000000Z"},
+        ]);
+        // At-or-before, so the instant of the commit itself counts.
+        await resource.diff(new Date("2026-01-01T00:00:00.000Z"),
+            new Date("2026-02-01T00:00:00.000Z"));
+        expect(server.last.query.get("first-revision")).toBe("1");
+        expect(server.last.query.get("second-revision")).toBe("2");
+    });
+
+    test("both diff endpoints exclude commits later within the same millisecond", async () => {
+        await withHistory([
+            {revision: 4, revisionTimestamp: "2026-01-02T00:00:00.000500Z"},
+            {revision: 3, revisionTimestamp: "2026-01-01T23:59:59Z"},
+            {revision: 2, revisionTimestamp: "2026-01-01T00:00:00.000500Z"},
+            {revision: 1, revisionTimestamp: "2025-12-31T23:59:59Z"},
+        ]);
+        await resource.diff(new Date("2026-01-01T00:00:00.000Z"), new Date("2026-01-02T00:00:00.000Z"));
+        expect(server.last.query.get("first-revision")).toBe("1");
+        expect(server.last.query.get("second-revision")).toBe("3");
+        await resource.diff(new Date("2026-01-01T00:00:00.001Z"), new Date("2026-01-02T00:00:00.001Z"));
+        expect(server.last.query.get("first-revision")).toBe("2");
+        expect(server.last.query.get("second-revision")).toBe("4");
+    });
+
+    test("a date one millisecond before a commit skips it", async () => {
+        await withHistory([
+            {revision: 2, revisionTimestamp: "2026-02-01T00:00:00.000000Z"},
+            {revision: 1, revisionTimestamp: "2026-01-01T00:00:00.000000Z"},
+        ]);
+        await resource.diff(new Date("2026-01-01T00:00:00.000Z"),
+            new Date("2026-01-31T23:59:59.999Z"))
+            .catch(() => undefined);
+        // Only revision 1 is at or before the second instant, so the pair
+        // would be 1 and 1, which the client refuses.
+        await expect(resource.diff(new Date("2026-01-01T00:00:00.000Z"),
+            new Date("2026-01-31T23:59:59.999Z")))
+            .rejects.toBeInstanceOf(SirixClientError);
+    });
+
+    test("the newest revision at or before the date wins", async () => {
+        await withHistory([
+            {revision: 3, revisionTimestamp: "2026-03-01T00:00:00.000000Z"},
+            {revision: 2, revisionTimestamp: "2026-02-01T00:00:00.000000Z"},
+            {revision: 1, revisionTimestamp: "2026-01-01T00:00:00.000000Z"},
+        ]);
+        await resource.diff(new Date("2026-01-15T00:00:00.000Z"),
+            new Date("2026-02-15T00:00:00.000Z"));
+        expect(server.last.query.get("first-revision")).toBe("1");
+        expect(server.last.query.get("second-revision")).toBe("2");
+    });
+
+    test("a commit whose timestamp cannot be parsed is skipped, not treated as epoch", async () => {
+        await withHistory([
+            {revision: 2, revisionTimestamp: "not a timestamp"},
+            {revision: 1, revisionTimestamp: "2026-01-01T00:00:00.000000Z"},
+        ]);
+        // Were the unparseable timestamp treated as a number, revision 2
+        // would win and the diff would name it.
+        await resource.diff(new Date("2026-01-15T00:00:00.000Z"),
+            new Date("2026-02-15T00:00:00.000Z"))
+            .catch(() => undefined);
+        await expect(resource.diff(new Date("2026-01-15T00:00:00.000Z"),
+            new Date("2026-02-15T00:00:00.000Z")))
+            .rejects.toBeInstanceOf(SirixClientError);
+    });
+
+    test("a history of only unparseable timestamps rejects", async () => {
+        await withHistory([{revision: 1, revisionTimestamp: "nonsense"}]);
+        await expect(resource.diff(new Date("2026-01-15T00:00:00.000Z"), 2))
+            .rejects.toBeInstanceOf(SirixClientError);
     });
 });

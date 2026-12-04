@@ -1,84 +1,94 @@
 import Client from "./client";
 import Database from './database'
 
-import {DatabaseInfo, DBType, LoginInfo, QueryParams} from './info'
+import {
+    DatabaseInfo,
+    DBType,
+    LoginInfo,
+    QueryParams
+} from './info'
 
 export function sirixInit(sirixUri: string, loginInfo: LoginInfo): Promise<Sirix> {
     const sirix = new Sirix();
     return sirix.init(loginInfo, sirixUri)
-        .then(() => {
-            return sirix;
-        });
+        .then(() => sirix);
 }
 
 export class Sirix {
     /**
-     * This class is the entrypoint to interacting with a SirixDB server.
-     * It interacts with the root level of the server, and provides
-     * an API to access the Database class
+     * The entry point for talking to a SirixDB server.
      *
      * @remarks
-     * If instantiating this class directly, the `init` method must be called.
-     * the `sirixInit` function does this for you.
+     * When instantiating this class directly, `init` must be called;
+     * `sirixInit` does that for you.
      */
     constructor() {
         this._client = new Client();
     }
 
-    /**
-     * init
-     *
-     */
     public init(loginInfo: LoginInfo, sirixUri: string): Promise<void> {
         return this._client.init(loginInfo, sirixUri);
     }
 
+    /**
+     * Stop automatic token refresh permanently. Responses from authentication
+     * already in flight cannot replace the current principal after shutdown,
+     * even when no refresh timer was armed.
+     */
     public shutdown() {
-        this._client.shutdown()
+        this._client.shutdown();
+    }
+
+    /** `POST /logout` — revoke this session's tokens. */
+    public logout(): Promise<void> {
+        return this._client.logout();
     }
 
     private readonly _client: Client;
 
-    /**
-     * database
-     */
     public database(dbName: string, dbType: DBType): Database {
         return new Database(dbName, dbType, this._client);
     }
 
     /**
-     * getInfo
+     * `GET /` — the databases the caller may see.
+     *
+     * With `resources` (the default) each entry also lists its resource
+     * names; without it the `resources` field is absent, not empty.
      */
     public getInfo(resources: boolean = true): Promise<DatabaseInfo[]> {
         return this._client.globalInfo(resources)
-            .then(res => {
-                return res.json()
-                    .then(data => {
-                        return data.databases as DatabaseInfo[]
-                    });
-            });
+            .then(res => res.json())
+            .then(data => data.databases as DatabaseInfo[]);
+    }
+
+    public query(query: QueryParams): Promise<string> {
+        return this._client.postQuery(query).then(res => res.text());
+    }
+
+    /** `GET /health` — unauthenticated liveness probe. */
+    public health(): Promise<{ status: string }> {
+        return this._client.health().then(res => res.json() as Promise<{ status: string }>);
+    }
+
+    /** `GET /metrics` — Prometheus text exposition format. */
+    public metrics(): Promise<string> {
+        return this._client.metrics().then(res => res.text());
+    }
+
+    /** `GET /openapi.yaml` — the schema this server implements. */
+    public openapi(): Promise<string> {
+        return this._client.openapi().then(res => res.text());
     }
 
     /**
-     * query
+     * `DELETE /` — remove **every** database on the server.
+     *
+     * Rejects with a `ServerError` when the server refuses, rather than
+     * reporting `false`: a swallowed failure is indistinguishable from an
+     * empty server.
      */
-    public query(query: QueryParams) {
-        return this._client.postQuery(query)
-            .then(res => {
-                return res.text();
-            });
-    }
-
-    /**
-     * delete
-     */
-    public deleteAll(): Promise<boolean> {
-        return this._client.deleteAll()
-            .then(() => {
-                return true;
-            })
-            .catch(() => {
-                return false;
-            });
+    public deleteAll(): Promise<void> {
+        return this._client.deleteAll().then(() => undefined);
     }
 }

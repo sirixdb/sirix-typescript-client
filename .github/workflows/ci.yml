@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+jobs:
+  contract:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    name: Build and contract tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18', '20', '22']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # Runtime dependencies must carry no known advisory. Development
+      # dependencies are audited separately below, where a finding does not
+      # affect anyone installing the package.
+      - run: npm run audit:runtime
+
+  live:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    name: Live tests against a SirixDB server
+    runs-on: ubuntu-latest
+    services:
+      sirix:
+        image: sirixdb/sirix:latest
+        ports:
+          - 9443:9443
+        env:
+          SIRIX_AUTH_MODE: none
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Wait for the server to answer
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:9443/health > /dev/null; then
+              echo "server answered /health after $((i * 2))s"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the server did not answer /health within 180s" >&2
+          docker ps -a
+          exit 1
+      - run: npm run test:live
+        env:
+          SIRIX_URI: http://127.0.0.1:9443
+
+  mutation_plan:
+    name: Select mutation shards
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      files: ${{ steps.plan.outputs.files }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/mutation-ci.mjs plan >> "$GITHUB_OUTPUT"
+
+  mutation_shards:
+    name: Mutation shard (${{ matrix.file }})
+    needs: mutation_plan
+    if: github.event_name == 'pull_request' && needs.mutation_plan.outputs.files != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.mutation_plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Configure this source file
+        env:
+          MUTATE_FILE: ${{ matrix.file }}
+        run: node scripts/mutation-ci.mjs shard-config > stryker.shard.config.json
+      - run: npm run test:mutation -- stryker.shard.config.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: reports/mutation
+          if-no-files-found: error
+
+  mutation:
+    name: Mutation testing
+    needs: [mutation_plan, mutation_shards]
+    # Keep the required check visible even when a shard fails or times out.
+    if: always() && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 5 || 60 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'pull_request' && needs.mutation_plan.outputs.files != '[]'
+        with:
+          pattern: mutation-shard-*
+          path: reports/shards
+      - name: Enforce combined mutation score
+        if: github.event_name == 'pull_request'
+        env:
+          MUTATION_FILES: ${{ needs.mutation_plan.outputs.files }}
+          PLAN_RESULT: ${{ needs.mutation_plan.result }}
+          SHARDS_RESULT: ${{ needs.mutation_shards.result }}
+        run: node scripts/mutation-ci.mjs aggregate
+      - name: Mutate all configured source files
+        if: github.event_name != 'pull_request'
+        run: npm run test:mutation -- --concurrency 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-report
+          path: reports/mutation
+          if-no-files-found: ignore
+
+  audit-dev:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    name: Audit development dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # The runtime tree is already gated above. Development dependencies are
+      # gated at high and above: the tree currently carries 23 moderate
+      # findings, all transitive through the current jest and Stryker
+      # releases, with no fix available that does not downgrade them.
+      - run: npm audit --audit-level=high
