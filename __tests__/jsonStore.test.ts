@@ -285,20 +285,30 @@ describe("reads (TSC-114)", () => {
         await expect(store.findAll({})).resolves.toEqual([]);
     });
 
-    /**
-     * A document read out of a versioned resource arrives annotated:
-     * `{"revisionNumber": n, "revisionTimestamp": "…", "revision": <doc>}`.
-     * The finders are about documents, so they return the document.
-     */
-    test("findAll unwraps the revision annotation", async () => {
-        await store.insertOne({a: 1});
-        const annotated = {
+    test.each([undefined, []])("finders unwrap stored-node annotations with projection %j", async projection => {
+        sirix.shutdown();
+        await server.stop();
+        server = await startContractServer({queryResults: [{
             revisionNumber: 3,
             revisionTimestamp: "2026-12-04T07:12:05.031347Z",
             revision: {a: 1},
-        };
-        expect([annotated].map(i => (i as {revision: unknown}).revision))
-            .toEqual([{a: 1}]);
+        }]});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        store = sirix.database("testing", DBType.JSON).jsonStore("store");
+        await expect(store.findAll({}, projection)).resolves.toEqual([{a: 1}]);
+        await expect(store.findOne({}, projection)).resolves.toEqual({a: 1});
+    });
+
+    test.each([{}, {revisionNumber: 7}])("finders preserve constructed projection values with criteria %j", async criteria => {
+        sirix.shutdown();
+        await server.stop();
+        const document = {revisionNumber: 7, revisionTimestamp: "custom", revision: {a: 1}};
+        server = await startContractServer({queryResults: [document]});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        store = sirix.database("testing", DBType.JSON).jsonStore("store");
+        const projection = ["revisionNumber", "revisionTimestamp", "revision"];
+        await expect(store.findAll(criteria, projection)).resolves.toEqual([document]);
+        await expect(store.findOne(criteria, projection)).resolves.toEqual(document);
     });
 });
 

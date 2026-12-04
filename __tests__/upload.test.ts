@@ -2,6 +2,7 @@ import {Sirix, sirixInit} from "../src/sirix";
 import Resource from "../src/resource";
 import {DBType} from "../src/info";
 import {ServerError, ServerErrorType, SirixClientError} from "../src/constants";
+import {nodeXhr} from "./live/support/nodeXhr";
 import {ContractServer, startContractServer} from "./support/contractServer";
 
 /**
@@ -52,7 +53,8 @@ class FakeXhr {
     }
 
     setRequestHeader(key: string, value: string): void {
-        this.headers[key.toLowerCase()] = value;
+        const name = key.toLowerCase();
+        this.headers[name] = this.headers[name] === undefined ? value : `${this.headers[name]}, ${value}`;
     }
 
     send(body: string): void {
@@ -110,6 +112,19 @@ describe("browser upload (TSC-116)", () => {
         expect(sent.headers["content-type"]).toBe("application/json");
         expect(sent.body).toBe('[{"a":1}]');
         expect(sent.async_).toBe(true);
+    });
+
+    test("XML uploads send one XML Content-Type", async () => {
+        await sirix.database("xdb", DBType.XML).resource("doc").createBrowser("<a/>", {xhr});
+        expect(FakeXhr.last!.headers["content-type"]).toBe("application/xml");
+    });
+
+    test.each([
+        [DBType.JSON, "application/json", "[]"],
+        [DBType.XML, "application/xml", "<a/>"],
+    ] as const)("the HTTP XHR adapter preserves the single media type for %s", async (type, mediaType, body) => {
+        await sirix.database("testing", type).resource("test").createBrowser(body, {xhr: nodeXhr});
+        expect(server.last.headers["content-type"]).toBe(mediaType);
     });
 
     test("carries the bearer token", async () => {

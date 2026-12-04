@@ -278,14 +278,6 @@ export default class Resource {
         ];
     }
 
-    /**
-     * The newest revision committed at or before `when`.
-     *
-     * `revisionTimestamp` keeps microsecond precision, which `Date` truncates
-     * to milliseconds; truncation only ever moves a timestamp earlier, so a
-     * revision committed inside the same millisecond as `when` still counts
-     * as at or before it.
-     */
     private static _revisionAt(commits: Commit[], when: Date): number {
         const target = when.getTime();
         let best: Commit | undefined;
@@ -294,7 +286,9 @@ export default class Resource {
             if (Number.isNaN(committed)) {
                 continue;
             }
-            if (committed <= target && (best === undefined || commit.revision > best.revision)) {
+            const fraction = /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(commit.revisionTimestamp)?.[1];
+            const afterTarget = committed === target && /[1-9]/.test(fraction?.slice(3) ?? "");
+            if (committed <= target && !afterTarget && (best === undefined || commit.revision > best.revision)) {
                 best = commit;
             }
         }

@@ -264,7 +264,8 @@ export default class JsonStore {
             startResultSeqIndex: startResultIndex,
             endResultSeqIndex: endResultIndex,
         });
-        return (data.rest ?? []).map(unwrapRevision);
+        const results = data.rest ?? [];
+        return projection && projection.length > 0 ? results : results.map(unwrapRevision);
     }
 
     /** The first document matching the query criteria, or `null`. */

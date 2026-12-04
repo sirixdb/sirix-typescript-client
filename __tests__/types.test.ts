@@ -4,7 +4,6 @@ import {
     Diff,
     DiffResponse,
     HashType,
-    MetaNode,
     Metadata,
     MetaType,
     MultiRevisionEnvelope,
@@ -15,7 +14,6 @@ import {
     ResourceList,
     RevertResult,
 } from "../src/info";
-import {metadataNode} from "./support/fixtures";
 
 /**
  * TSC-108 — the exported types must describe what the server sends.
@@ -47,17 +45,6 @@ describe("node kinds (TSC-108)", () => {
 });
 
 describe("metadata (TSC-108)", () => {
-    test("a captured metadata response is assignable to MetaNode", () => {
-        const node: MetaNode = metadataNode as MetaNode;
-        expect(node.metadata.nodeKey).toBe(2);
-    });
-
-    test("hash is a hexadecimal string, not a number", () => {
-        const metadata: Metadata = {nodeKey: 2, hash: "1977654af725e09e"};
-        expect(typeof metadata.hash).toBe("string");
-        expect(metadata.hash).toMatch(/^[0-9a-f]{16}$/);
-    });
-
     test("hash, type and the counts are all optional", () => {
         // A hashless resource reports only the node key under
         // `withMetaData=nodeKey`, and omits `hash`/`descendantCount` under

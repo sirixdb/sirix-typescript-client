@@ -10,8 +10,8 @@ import {
     XmlInsert,
     contentType
 } from "./src/constants";
-import {RETIRED_PAGINATION_PARAM} from "./src/params";
 import {
+    BulkCreateResourceParams,
     Commit,
     ContentType,
     CreateResourceParams,
@@ -60,7 +60,7 @@ export {
     ServerError,
     ServerErrorType,
     SirixClientError,
-    RETIRED_PAGINATION_PARAM,
+    BulkCreateResourceParams,
     Commit,
     ContentType,
     CreateResourceParams,

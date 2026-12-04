@@ -4,9 +4,13 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
 
 jobs:
   contract:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: Build and contract tests (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     strategy:
@@ -29,6 +33,7 @@ jobs:
       - run: npm run audit:runtime
 
   live:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: Live tests against a SirixDB server
     runs-on: ubuntu-latest
     services:
@@ -63,20 +68,36 @@ jobs:
 
   mutation:
     name: Mutation testing
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    # Stryker runs the suite once per mutant; this is the long job.
-    timeout-minutes: 180
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 60 }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
-      # The committed concurrency is deliberately low, so that running this on
-      # a workstation does not take the machine over. A runner is dedicated to
-      # the job, so it uses what the runner has.
-      - run: npm run test:mutation -- --concurrency 4
+      - name: Mutate changed source files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node <<'NODE'
+          const {execFileSync, spawnSync} = require('node:child_process');
+          const files = execFileSync('git', ['diff', '--name-only', '--diff-filter=AMR', process.env.BASE_SHA, process.env.HEAD_SHA, '--', 'src/'], {encoding: 'utf8'})
+            .trim().split('\n').filter(file => file.endsWith('.ts') && !file.endsWith('.d.ts'));
+          if (files.length > 0) {
+            const result = spawnSync('npm', ['run', 'test:mutation', '--', '--mutate', files.join(','), '--concurrency', '4'], {stdio: 'inherit'});
+            process.exit(result.status ?? 1);
+          }
+          NODE
+      - name: Mutate all configured source files
+        if: github.event_name != 'pull_request'
+        run: npm run test:mutation -- --concurrency 4
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -85,6 +106,7 @@ jobs:
           if-no-files-found: ignore
 
   audit-dev:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     name: Audit development dependencies
     runs-on: ubuntu-latest
     steps:

@@ -121,10 +121,14 @@ interface DiffParams {
  */
 type HashType = "NONE" | "ROLLING" | "POSTORDER";
 
-/** Parameters of `PUT /{database}/{resource}` and `POST /{database}`. */
-interface CreateResourceParams {
+/** Parameters of `POST /{database}`. */
+interface BulkCreateResourceParams {
     hashType?: HashType,
     useDeweyIDs?: boolean,
+}
+
+/** Parameters of `PUT /{database}/{resource}`. */
+interface CreateResourceParams extends BulkCreateResourceParams {
     commitMessage?: string,
     commitTimestamp?: string,
     /**
@@ -455,6 +459,7 @@ export {
     Metadata,
     DiffParams,
     HashType,
+    BulkCreateResourceParams,
     CreateResourceParams,
     UpdateParams,
     DeleteParams,

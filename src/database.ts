@@ -1,4 +1,4 @@
-import {ContentType, CreateResourceParams, DBType, ResourceList, ResourceUpload} from './info'
+import {ContentType, BulkCreateResourceParams, DBType, ResourceList, ResourceUpload} from './info'
 
 import Resource from './resource';
 import JsonStore from './jsonStore';
@@ -52,7 +52,7 @@ export default class Database {
      * cannot be imported; resources imported before the failure remain.
      */
     public createResources(uploads: ResourceUpload[],
-                           resourceParams?: CreateResourceParams): Promise<Response> {
+                           resourceParams?: BulkCreateResourceParams): Promise<Response> {
         return this._client.createResources(this.name, this.contentType, uploads, resourceParams);
     }
 

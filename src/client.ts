@@ -1,5 +1,6 @@
 import {BrowserUploadRequest, initClient, logout, request, shutdown} from "./auth";
 import {
+    BulkCreateResourceParams,
     Commit,
     ContentType,
     CreateResourceParams,
@@ -20,7 +21,7 @@ import {
     UploadOptions
 } from "./info";
 import {definedHeaders, definedParams, RETIRED_PAGINATION_PARAM} from "./params";
-import {SirixClientError} from "./constants";
+import {ServerError, SirixClientError} from "./constants";
 
 /**
  * The conditional-write precondition header.
@@ -51,14 +52,13 @@ export default class Client {
     public logout!: logout;
 
     public init(loginInfo: LoginInfo, sirixUri: string) {
-        return initClient(loginInfo, sirixUri)
-            .then(({request, unauthenticatedRequest, shutdown, logout, browserUploadRequest}) => {
-                this._request = request;
-                this._unauthenticatedRequest = unauthenticatedRequest;
-                this._browserUploadRequest = browserUploadRequest;
-                this.shutdown = shutdown;
-                this.logout = logout;
-            });
+        const auth = initClient(loginInfo, sirixUri);
+        this._request = auth.request;
+        this._unauthenticatedRequest = auth.unauthenticatedRequest;
+        this._browserUploadRequest = auth.browserUploadRequest;
+        this.shutdown = auth.shutdown;
+        this.logout = auth.logout;
+        return auth.ready;
     }
 
     // ---------------------------------------------------------------- server
@@ -126,7 +126,7 @@ export default class Client {
         dbName: string,
         contentType: ContentType,
         uploads: ResourceUpload[],
-        resourceParams?: CreateResourceParams
+        resourceParams?: BulkCreateResourceParams
     ): Promise<Response> {
         if (uploads.length === 0) {
             throw new SirixClientError(
@@ -139,7 +139,7 @@ export default class Client {
             form.append(upload.name, new Blob([upload.data], {type: contentType}), upload.name);
         }
         return this._request(`/${dbName}`, {method: "POST", body: form},
-            Client.creationParams(resourceParams));
+            definedParams({hashType: resourceParams?.hashType, useDeweyIDs: resourceParams?.useDeweyIDs}));
     }
 
     // -------------------------------------------------------------- resource
@@ -151,7 +151,12 @@ export default class Client {
             headers: {accept: contentType}
         })
             .then(res => res.ok)
-            .catch(() => false);
+            .catch(error => {
+                if (error instanceof ServerError && error.status === 404) {
+                    return false;
+                }
+                throw error;
+            });
     }
 
     /**
@@ -217,7 +222,7 @@ export default class Client {
     ): Promise<number> {
         const {onProgress, xhr, ...resourceParams} = options;
         return this._browserUploadRequest(
-            `/${dbName}/${resource}`, contentType, body,
+            `/${dbName}/${resource}`, body,
             Client.creationParams(resourceParams),
             Client.creationHeaders(contentType, resourceParams),
             onProgress, xhr);

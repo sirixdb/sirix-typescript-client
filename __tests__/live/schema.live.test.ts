@@ -2,29 +2,18 @@ import {Sirix, sirixInit} from "../../src/sirix";
 import {DBType, MetaType} from "../../src/info";
 import {Insert} from "../../src/constants";
 import {ContractServer, startContractServer} from "../support/contractServer";
+import {OpenApi, operation, parseOpenApi, undeclaredInputs} from "../support/openapi";
 import {connect, describeLive} from "./support/liveServer";
 
-/**
- * Differential test: every query parameter and request header the client is
- * capable of emitting must be declared by the server's own served schema.
- *
- * The names are not written down here. They are harvested by driving the
- * client through every parameterised call against the in-process contract
- * server, which records each request, and then checked against the
- * `openapi.yaml` the live server serves. So a parameter added to the client
- * without a counterpart in the contract fails this test, and a parameter the
- * server retires fails it too — which is how `lastTopLevelNodeKey` would have
- * been caught.
- */
 describeLive("served schema agrees with what the client emits (TSC-115)", () => {
     let recorder: ContractServer;
     let recorded: Sirix;
     let live: Sirix;
-    let schema: string;
+    let schema: OpenApi;
 
     beforeAll(async () => {
         live = await connect();
-        schema = await live.openapi();
+        schema = parseOpenApi(await live.openapi());
 
         recorder = await startContractServer({
             resources: {"/db/res": {nodeKeys: [0, 1, 2, 3], pages: {}}},
@@ -53,6 +42,15 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
             commitMessage: "m",
             commitTimestamp: "2026-12-04T00:00:00Z",
         }).catch(ignore);
+        await resource.create("[]", {createOnly: true}).catch(ignore);
+        await resource.create("[]", {replaceOnly: true}).catch(ignore);
+        await db.createResources([{name: "bulk.json", data: "[]"}], {
+            hashType: "ROLLING", useDeweyIDs: true,
+        }).catch(ignore);
+        await resource.revert({targetRevision: 1}).catch(ignore);
+        await sirix.health().catch(ignore);
+        await sirix.metrics().catch(ignore);
+        await sirix.openapi().catch(ignore);
         await resource.read({
             nodeId: 0,
             maxLevel: 2,
@@ -65,6 +63,7 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
         }).catch(ignore);
         await resource.read({revision: new Date("2026-01-09T00:00:00Z")}).catch(ignore);
         await resource.read({revision: [1, 2]}).catch(ignore);
+        await resource.read({revision: [new Date("2026-01-01T00:00:00Z"), new Date("2026-01-09T00:00:00Z")]}).catch(ignore);
         await resource.readWithMetadata({
             nodeId: 2, metaType: MetaType.ALL, maxLevel: 1
         }).catch(ignore);
@@ -82,14 +81,16 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
         // `deleteResource` declares only `nodeId` and `If-Match`; the commit
         // parameters are not offered there (see TSC-203).
         await resource.delete({nodeId: 2, etag: "1234567890"}).catch(ignore);
-        await resource.diff(1, 2).catch(ignore);
+        await resource.diff(1, 2, {nodeId: 2, maxLevel: 3, includeData: true}).catch(ignore);
         await resource.history({revisions: 1}).catch(ignore);
         await resource.history({startRevision: 1, endRevision: 2}).catch(ignore);
         await resource.pathSummary(1).catch(ignore);
         await resource.getEtag(2).catch(ignore);
-        await resource.query({query: "1 + 1"}).catch(ignore);
+        await resource.query({query: "1 + 1", startResultSeqIndex: 0, endResultSeqIndex: 1}).catch(ignore);
         await sirix.query({
             query: "1 + 1",
+            commitMessage: "global query commit",
+            commitTimestamp: "2026-12-04T00:00:00Z",
             startResultSeqIndex: 0,
             endResultSeqIndex: 1,
             plan: true,
@@ -119,10 +120,10 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
     });
 
     test("every parameter the client emits is declared in the served schema", () => {
-        const missing = emittedParameters().filter(
-            name => !new RegExp(`\\bname:\\s*["']?${name}["']?\\s*$`, "m").test(schema)
-        );
-        expect(missing).toEqual([]);
+        for (const request of recorder.requests) {
+            expect({method: request.method, path: request.path, undeclared: undeclaredInputs(schema, request)})
+                .toEqual({method: request.method, path: request.path, undeclared: []});
+        }
     });
 
     test("the client never emits the retired pagination parameter", () => {
@@ -140,7 +141,7 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
             "/token",
             "/logout",
         ]) {
-            expect(schema).toContain(`${route}:`);
+            expect(operation(schema, route === "/token" || route === "/logout" || route.endsWith("/revert") ? "POST" : "GET", route)).toBeDefined();
         }
     });
 });

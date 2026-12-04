@@ -105,7 +105,8 @@ conformance and readability requirement, not a bug fix, and is recorded as such.
 the server answers `first-revision=<ISO>` with
 `400 … "first-revision must be an integer"`. When the caller passes `Date`s the client
 MUST resolve them to revision numbers through `GET /{db}/{res}/history` — for each
-date, the newest revision whose `revisionTimestamp` is at or before it — and MUST
+date, the newest revision whose `revisionTimestamp` is at or before it, including
+submillisecond precision in that comparison — and MUST
 raise a `SirixClientError` naming the date when no such revision exists. The client
 MUST reject `first >= second` before issuing a request.
 
@@ -251,7 +252,9 @@ surprised by the wrapper.
 The client MUST accept a token response that omits `expires_in`, `refresh_token`,
 `refresh_expires_in`, `scope`, `session_state` and `not-before-policy`. With no
 `expires_in` it MUST NOT schedule a refresh at all, and MUST NOT retry the token
-endpoint on a timer. With no `refresh_token` it MUST re-authenticate with credentials
+endpoint on a timer. Nonpositive or nonfinite lifetimes MUST NOT arm a timer.
+A positive lifetime MUST schedule a positive delay before expiry, including when
+it is shorter than the normal ten-second refresh lead. With no `refresh_token` it MUST re-authenticate with credentials
 instead of posting a refresh. Observed: a server started with `SIRIX_AUTH_MODE=none`
 answers `POST /token` with
 `{"access_token":"auth-mode-none","token_type":"Bearer","sub":"…","preferred_username":"admin"}`.
@@ -269,7 +272,9 @@ API that silently coerces `NaN`.
 enough: a refresh already in flight calls back into the scheduler when its response
 arrives and would arm a new timer, and an exhausted refresh would fall through to a
 credentials request, both after the caller asked the client to stop. A client that
-has been shut down MUST issue no further request of its own.
+has been shut down MUST issue no further request of its own. Delayed refresh and
+credentials responses MUST NOT replace its principal; after logout, subsequent
+requests MUST carry no bearer token.
 
 The timer SHOULD additionally be unreferenced where the platform offers it, so that
 a caller who forgets `shutdown()` does not find a program that will not exit. This
@@ -327,9 +332,10 @@ and the server answers `400 err:XPST0003: Expected end of query`.
 
 A document read out of a versioned resource arrives annotated as
 `{"revisionNumber": n, "revisionTimestamp": "…", "revision": <document>}`. The
-finders return the document, so they MUST strip exactly that three-key annotation —
-and only that one, so a stored document that happens to carry a `revision` field is
-left alone.
+finders return the document, so their stored-node return path MUST strip exactly
+that three-key annotation. Projection constructors produce ordinary objects, so
+projected results MUST remain intact even when they have exactly the annotation
+field names. `findAll` and `findOne` MUST obey the same rule.
 
 Root cause: the store escaped values with the host language's rules (`\"`) and
 embedded JSON text through `jn:parse`, which this engine does not unescape. Both
@@ -389,15 +395,16 @@ at the right document and revision:
 
 ### TSC-115 — What the client emits agrees with the served schema
 
-Every query-parameter name the client is capable of putting on the wire MUST be
-declared by the `openapi.yaml` the server serves, and every route the client calls
-MUST exist in it.
+Every query parameter and precondition header the client emits MUST be declared
+for that method and path in the served `openapi.yaml`. Global query body fields
+MUST match `QueryRequest`. Every called operation MUST exist.
 
 This is checked differentially rather than from a written-down list: the client is
 driven through every parameterised call against the recording contract server, the
-union of the query-parameter names it emitted is harvested, and each is looked up in
-the schema fetched from a live server. So a parameter added to the client without a
-counterpart in the contract fails, and a parameter the server retires fails too —
+recorded method/path/parameter tuples are compared to a parsed schema fetched
+from a live server, resolving path-level and operation-level parameter references.
+Declarations on another operation or unused components cannot authorize an input.
+So a parameter added to the client without a counterpart in the contract fails, and a parameter the server retires fails too —
 which is how `TSC-101`'s retired name would have been caught before it shipped.
 
 The check MUST guard its own harvest: if driving the client stops early, the lookup
@@ -407,6 +414,9 @@ expected size and contains the names it must.
 ---
 
 ### TSC-116 — The browser upload path is a request like any other
+
+Each upload MUST send exactly one `Content-Type` value for JSON or XML. XHR test
+transports MUST combine repeated header values as browsers do.
 
 `Resource.createBrowser` exists only because `fetch` cannot report upload progress
 and `XMLHttpRequest` can. In every other respect it MUST behave like `create()`:
@@ -442,14 +452,17 @@ contract test plus a live test.
 |---|---|---|---|
 | TSC-201 | `POST /{db}/{res}/revert` — body `{targetRevision, expectedHead?, message?}`, `201 {revision, previousHead}`, `409` stale head, `410` pruned target, `400` any other field | `REST-206`; `openapi.yaml` `revertResource` | `__tests__/resource.test.ts`, `__tests__/live/contract.live.test.ts` |
 | TSC-202 | `GET /{db}/{res}/pathSummary` with optional `revision` | `openapi.yaml` `getPathSummary` | `__tests__/resource.test.ts`, `__tests__/live/contract.live.test.ts` |
-| TSC-203 | `commitMessage` / `commitTimestamp` on resource create (`PUT`) and on update-or-query (`POST`). These are the only two operations that declare them: `deleteResource`, `createMultipleResources` and the global query do not, and the client MUST NOT offer them there, where the server accepts an undeclared parameter and ignores it (verified: a `DELETE ?commitMessage=…` answers `204` and the history records an empty message) | `openapi.yaml` `components.parameters.commitMessage`, `commitTimestamp` | `__tests__/client.test.ts`, `__tests__/live/contract.live.test.ts` |
-| TSC-204 | `POST /{db}` multipart bulk create, with `hashType` / `useDeweyIDs` | `REST-210`; `openapi.yaml` `createMultipleResources` | `__tests__/database.test.ts`, `__tests__/live/contract.live.test.ts` |
-| TSC-205 | `GET /health`, `GET /metrics`, `GET /openapi.yaml` — unauthenticated, reachable before a token exists | `openapi.yaml` `health`, `metrics`, `openapi` | `__tests__/sirix.test.ts`, `__tests__/live/contract.live.test.ts` |
+| TSC-203 | `commitMessage` / `commitTimestamp` on resource create (`PUT`) and on update-or-query (`POST`). Global queries also support them in the JSON `QueryRequest` body. `deleteResource` and `createMultipleResources` do not declare them, and the client MUST NOT offer them there, where the server accepts an undeclared parameter and ignores it (verified: a `DELETE ?commitMessage=…` answers `204` and the history records an empty message) | `openapi.yaml` `components.parameters.commitMessage`, `commitTimestamp` | `__tests__/client.test.ts`, `__tests__/live/contract.live.test.ts` |
+| TSC-204 | `POST /{db}` multipart bulk create, with only `hashType` / `useDeweyIDs`; no existence preconditions or commit fields | `REST-210`; `openapi.yaml` `createMultipleResources` | `__tests__/database.test.ts`, `__tests__/live/contract.live.test.ts` |
+| TSC-205 | `GET /health`, `GET /metrics`, `GET /openapi.yaml` — unauthenticated, reachable during login and after token endpoint failure | `openapi.yaml` `health`, `metrics`, `openapi` | `__tests__/sirix.test.ts`, `__tests__/live/contract.live.test.ts` |
 | TSC-206 | `POST /logout` revoking the current principal | `openapi.yaml` `logout` | `__tests__/auth.test.ts` |
 | TSC-207 | `PUT /{db}/{res}` create-or-replace preconditions: `createOnly` sends `If-None-Match: *`, `replaceOnly` sends `If-Match: *`; `201` on create and `200` on replace are both success; `412` is surfaced as a precondition failure | `REST-217`; `openapi.yaml` `createResource` | `__tests__/client.test.ts`, `__tests__/live/contract.live.test.ts` |
 | TSC-208 | Serialization parameters `maxChildren`, `numberOfNodes`, `prettyPrint`, `maxLevel` exposed on reads | `openapi.yaml` `getResource` | `__tests__/resource.test.ts` |
 | TSC-209 | `startResultSeqIndex` / `endResultSeqIndex` and `plan` / `planStage` on queries; an empty result is `{"rest":[]}` and MUST NOT be reported as a failure | `openapi.yaml` `QueryRequest`, `QueryResult`, `QueryResultWithPlan` | `__tests__/sirix.test.ts`, `__tests__/live/contract.live.test.ts` |
 | TSC-210 | History selectors `revisions`, `startRevision`, `endRevision` | `REST-207`; `openapi.yaml` `getHistory` | `__tests__/resource.test.ts`, `__tests__/live/contract.live.test.ts` |
+
+`Resource.exists()` and `JsonStore.exists()` MUST resolve false only for HTTP 404;
+authorization, server, and connection failures MUST reject.
 
 ---
 
@@ -461,7 +474,7 @@ contract test plus a live test.
 | TSC-302 | No runtime dependency may carry a known high-severity advisory. `@xmldom/xmldom` MUST be at or above `0.9.12`, the first release with no open high-severity advisory on either the `0.8.x` or the `0.9.x` line, and the stale `@types/xmldom` duplicate MUST be removed (`0.9.x` ships its own typings). `npm audit --omit=dev` MUST report no high or critical finding. | MUST |
 | TSC-303 | CI MUST run on `pull_request` as well as `push`, MUST build, type-check and test, and MUST run on supported Node versions. The dead `.travis.yml` MUST be removed. | MUST |
 | TSC-304 | Publishing MUST be triggered by a release tag, never by a push to the default branch, so that merging a change cannot publish a package by itself. | MUST |
-| TSC-305 | Changed logic MUST be covered by mutation testing, with surviving mutants killed or justified in writing. | MUST |
+| TSC-305 | Pull requests MUST mutate changed TypeScript source files within 20 minutes; scheduled/manual CI MUST run all configured mutants within 60 minutes. Surviving mutants MUST be killed or justified in writing. | MUST |
 | TSC-306 | `README.md` MUST document the full 1.0 surface and the breaking changes from `0.3.0`; `CHANGELOG.md` MUST list them. | MUST |
 
 ---
@@ -489,7 +502,9 @@ newline-joined sequence and the `jn:parse` round trip both survived their origin
 tests.
 
 **Mutation testing** answers a third question: "would these tests notice?".
-`npm run test:mutation` runs Stryker over all of `src/`. It is not a score to
+`npm run test:mutation` runs Stryker over its configured source files. CI limits
+pull requests to added/modified source files; Monday scheduled and manual runs
+cover the full configured set. Neither trigger publishes. It is not a score to
 decorate the repository with — every survivor is read. Doing so found four pieces of
 dead code (a `super()` argument overwritten two lines later, a ternary between two
 equal calls, two defaults no caller could reach, and a ternary between two wordings

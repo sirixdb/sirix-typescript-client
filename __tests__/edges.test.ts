@@ -57,13 +57,11 @@ describe("a server that cannot be reached", () => {
         return sirix;
     }
 
-    test("resourceExists resolves false instead of rejecting", async () => {
-        // `exists()` answers a question; a server that cannot be reached is
-        // not an existence claim, but the contract is a boolean, so the only
-        // honest answer is "not observable here" — false.
+    test("existence checks reject a connection failure", async () => {
         const sirix = await unreachable();
         const resource = sirix.database("testing", DBType.JSON).resource("test");
-        await expect(resource.exists()).resolves.toBe(false);
+        await expect(resource.exists()).rejects.toBeDefined();
+        await expect(sirix.database("testing", DBType.JSON).jsonStore("test").exists()).rejects.toBeDefined();
         sirix.shutdown();
     });
 
@@ -72,6 +70,27 @@ describe("a server that cannot be reached", () => {
         const resource = sirix.database("testing", DBType.JSON).resource("test");
         await expect(resource.read()).rejects.toBeDefined();
         sirix.shutdown();
+    });
+});
+
+describe("existence status contract", () => {
+    test.each([401, 403, 404, 500])("only 404 means absence, not status %s", async status => {
+        const running = await serve({});
+        const sirix = await sirixInit(running.uri, {username: "a", password: "b"});
+        const transport = jest.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, {status}));
+        try {
+            const db = sirix.database("testing", DBType.JSON);
+            for (const resource of [db.resource("test"), db.jsonStore("test")]) {
+                if (status === 404) {
+                    await expect(resource.exists()).resolves.toBe(false);
+                } else {
+                    await expect(resource.exists()).rejects.toMatchObject({status});
+                }
+            }
+        } finally {
+            transport.mockRestore();
+            sirix.shutdown();
+        }
     });
 });
 

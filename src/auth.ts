@@ -11,7 +11,6 @@ export type shutdown = () => void;
 export type logout = () => Promise<void>;
 export type BrowserUploadRequest = (
     urlString: string,
-    contentType: ContentType,
     body: string,
     params: Params,
     headers: Record<string, string>,
@@ -44,13 +43,13 @@ const MAX_REFRESH_ATTEMPTS = 3;
  */
 export function refreshDelaySeconds(authData: AuthData): number | undefined {
     const expiresIn = authData.expires_in;
-    if (typeof expiresIn !== "number" || !Number.isFinite(expiresIn)) {
+    if (typeof expiresIn !== "number" || !Number.isFinite(expiresIn) || expiresIn <= 0) {
         return undefined;
     }
-    return Math.max(0, expiresIn - REFRESH_LEAD_SECONDS);
+    return Math.max(expiresIn / 10, expiresIn - REFRESH_LEAD_SECONDS);
 }
 
-export function initClient(loginInfo: LoginInfo, sirixUri: string): Promise<Auth> {
+export function initClient(loginInfo: LoginInfo, sirixUri: string): Auth & {ready: Promise<void>} {
     let authData: AuthData | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     /**
@@ -102,7 +101,11 @@ export function initClient(loginInfo: LoginInfo, sirixUri: string): Promise<Auth
             const text = await res.text();
             throw new ServerError(res.status, text);
         }
-        authData = await res.json() as AuthData;
+        const principal = await res.json() as AuthData;
+        if (stopped) {
+            return;
+        }
+        authData = principal;
         scheduleRefresh();
     }
 
@@ -225,7 +228,6 @@ export function initClient(loginInfo: LoginInfo, sirixUri: string): Promise<Auth
      */
     function browserUploadRequest(
         urlString: string,
-        contentType: ContentType,
         body: string,
         params: Params,
         headers: Record<string, string>,
@@ -247,7 +249,6 @@ export function initClient(loginInfo: LoginInfo, sirixUri: string): Promise<Auth
         const xhr = create();
         return new Promise<number>((resolve, reject) => {
             xhr.open("PUT", url.toString(), true);
-            xhr.setRequestHeader("content-type", contentType);
             for (const [key, value] of Object.entries(
                 {...authorization(), ...headers}
             )) {
@@ -271,12 +272,12 @@ export function initClient(loginInfo: LoginInfo, sirixUri: string): Promise<Auth
         });
     }
 
-    return getTokenWithCredentials()
-        .then(() => ({
-            request,
-            unauthenticatedRequest,
-            shutdown,
-            logout: doLogout,
-            browserUploadRequest
-        }));
+    return {
+        request,
+        unauthenticatedRequest,
+        shutdown,
+        logout: doLogout,
+        browserUploadRequest,
+        ready: getTokenWithCredentials(),
+    };
 }

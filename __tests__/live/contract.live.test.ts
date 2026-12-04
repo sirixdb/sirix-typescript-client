@@ -3,6 +3,7 @@ import Database from "../../src/database";
 import Resource from "../../src/resource";
 import {DBType, MetaType} from "../../src/info";
 import {Insert, ServerError, ServerErrorType, SirixClientError} from "../../src/constants";
+import {parameterNames, parseOpenApi} from "../support/openapi";
 import {connect, describeLive, raw, uniqueDbName} from "./support/liveServer";
 
 /**
@@ -65,15 +66,20 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
         });
 
         test("openapi.yaml is reachable and is an OpenAPI document", async () => {
-            const schema = await sirix.openapi();
-            expect(schema).toContain("openapi: 3.1");
-            expect(schema).toContain("startNodeKey");
+            const schema = parseOpenApi(await sirix.openapi());
+            expect(schema.openapi).toBe("3.1.0");
+            expect(parameterNames(schema, "GET", "/{database}/{resource}")).toContain("startNodeKey");
         });
 
         test("the served schema no longer documents the retired parameter as usable", async () => {
-            const schema = await sirix.openapi();
-            // It may be mentioned as retired; it must not be a parameter.
-            expect(schema).not.toMatch(/^ {4}lastTopLevelNodeKey:/m);
+            const schema = parseOpenApi(await sirix.openapi());
+            for (const [path, item] of Object.entries(schema.paths)) {
+                for (const method of ["get", "post", "put", "delete", "head"]) {
+                    if (item[method] !== undefined) {
+                        expect(parameterNames(schema, method, path)).not.toContain("lastTopLevelNodeKey");
+                    }
+                }
+            }
         });
     });
 

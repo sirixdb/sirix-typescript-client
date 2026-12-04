@@ -36,9 +36,37 @@ describe("refreshDelaySeconds (TSC-110)", () => {
         expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 300})).toBe(290);
     });
 
-    test("clamps a short lifetime to zero instead of going negative", () => {
-        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 5})).toBe(0);
-        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 0})).toBe(0);
+    test("waits within short positive lifetimes and ignores nonpositive lifetimes", () => {
+        const delay = refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 5})!;
+        expect(delay).toBeGreaterThan(0);
+        expect(delay).toBeLessThan(5);
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 0})).toBeUndefined();
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: -1})).toBeUndefined();
+    });
+
+    test.each(["refresh-1", undefined])("five-second tokens pace refreshes (%s)", async refreshToken => {
+        jest.useFakeTimers();
+        const fetch = jest.spyOn(globalThis, "fetch").mockImplementation(async () =>
+            new Response(JSON.stringify({...KEYCLOAK_TOKEN, expires_in: 5, refresh_token: refreshToken})));
+        let client: Sirix | undefined;
+        try {
+            client = await sirixInit("http://localhost:9443", {username: "a", password: "b"});
+            expect(fetch).toHaveBeenCalledTimes(1);
+            let refreshedAt = Date.now();
+            await jest.advanceTimersToNextTimerAsync();
+            expect(fetch).toHaveBeenCalledTimes(2);
+            expect(Date.now() - refreshedAt).toBeGreaterThan(0);
+            expect(Date.now() - refreshedAt).toBeLessThan(5000);
+            refreshedAt = Date.now();
+            await jest.advanceTimersToNextTimerAsync();
+            expect(fetch).toHaveBeenCalledTimes(3);
+            expect(Date.now() - refreshedAt).toBeGreaterThan(0);
+            expect(Date.now() - refreshedAt).toBeLessThan(5000);
+        } finally {
+            client?.shutdown();
+            fetch.mockRestore();
+            jest.useRealTimers();
+        }
     });
 });
 
@@ -139,6 +167,54 @@ describe("unauthenticated endpoints (TSC-205)", () => {
         await server.stop();
     });
 
+    test.each([401, "connection"])("probes remain available after login fails: %s", async failure => {
+        const unavailable = await startContractServer({
+            tokenSequence: failure === "connection" ? [{drop: true}] : [{status: failure as number}],
+        });
+        const client = new Sirix();
+        try {
+            await expect(client.init({username: "a", password: "b"}, unavailable.uri)).rejects.toBeDefined();
+            await expect(client.health()).resolves.toEqual({status: "UP"});
+            await expect(client.metrics()).resolves.toContain("http_requests_total");
+            await expect(client.openapi()).resolves.toContain("openapi:");
+            expect(unavailable.requests.filter(r => r.method === "GET").map(r => r.headers.authorization))
+                .toEqual([undefined, undefined, undefined]);
+        } finally {
+            client.shutdown();
+            await unavailable.stop();
+        }
+    });
+
+    test("probes work while login is still pending", async () => {
+        const pending = await startContractServer({tokenSequence: [{delayMs: 300, body: AUTH_MODE_NONE_TOKEN}]});
+        const client = new Sirix();
+        const login = client.init({username: "a", password: "b"}, pending.uri);
+        try {
+            await expect(client.health()).resolves.toEqual({status: "UP"});
+            await expect(client.metrics()).resolves.toContain("http_requests_total");
+            await expect(client.openapi()).resolves.toContain("openapi:");
+            await login;
+        } finally {
+            client.shutdown();
+            await pending.stop();
+        }
+    });
+
+    test.each(["logout", "shutdown"] as const)("initial credentials cannot revive a session after %s", async action => {
+        const pending = await startContractServer({tokenSequence: [{delayMs: 100, body: AUTH_MODE_NONE_TOKEN}]});
+        const client = new Sirix();
+        const login = client.init({username: "a", password: "b"}, pending.uri);
+        try {
+            await client[action]();
+            await login;
+            await client.getInfo();
+            expect(pending.last.headers.authorization).toBeUndefined();
+        } finally {
+            client.shutdown();
+            await pending.stop();
+        }
+    });
+
     test("health carries no authorization header", async () => {
         await expect(sirix.health()).resolves.toEqual({status: "UP"});
         expect(server.last.path).toBe("/health");
@@ -235,8 +311,6 @@ describe("token refresh (TSC-110)", () => {
             ],
         });
         sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
-        // expires_in 10 minus the 10-second lead clamps the delay to 0, so the
-        // refresh fires on the next timer tick.
         await until(() => server.tokenRequests.length >= 2);
         expect(JSON.parse(server.tokenRequests[1].body)).toEqual({
             refresh_token: "refresh-1", grant_type: "refresh_token"
@@ -264,6 +338,23 @@ describe("token refresh (TSC-110)", () => {
         await untilAuthorization(sirix, "Bearer access-fresh");
     });
 
+    test.each(["logout", "shutdown"] as const)("delayed credentials cannot revive a session after %s", async action => {
+        server = await startContractServer({
+            tokenSequence: [
+                {body: {...KEYCLOAK_TOKEN, expires_in: 10}},
+                {status: 401}, {status: 401}, {status: 401},
+                {delayMs: 400, body: {...KEYCLOAK_TOKEN, access_token: "late-token", expires_in: 5}},
+            ],
+        });
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await until(() => server.tokenRequests.length === 5);
+        await sirix[action]();
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        await sirix.getInfo();
+        expect(server.last.headers.authorization).toBe(action === "logout" ? undefined : "Bearer access-1");
+        expect(server.tokenRequests).toHaveLength(5);
+    });
+
     test("a token with a lifetime but no refresh_token re-authenticates", async () => {
         server = await startContractServer({
             tokenSequence: [
@@ -281,10 +372,6 @@ describe("token refresh (TSC-110)", () => {
     });
 
     test("shutdown stops a scheduled refresh", async () => {
-        // `expires_in` 10 minus the 10-second lead clamps the delay to 0, so
-        // without the clear the refresh fires on the next timer tick; a
-        // longer lifetime would let this pass whether the timer was cleared
-        // or not.
         server = await startContractServer({
             token: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r"},
         });
@@ -309,8 +396,6 @@ describe("token refresh (TSC-110)", () => {
             token: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r3"},
         });
         const client = await sirixInit(server.uri, {username: "admin", password: "admin"});
-        // The first refresh is armed with a zero delay, so it is in flight as
-        // soon as the loop turns. Shut down while it is.
         await until(() => server.tokenRequests.length >= 2);
         client.shutdown();
         // A request already on the wire when shutdown lands may still be
@@ -324,11 +409,6 @@ describe("token refresh (TSC-110)", () => {
     });
 
     test("shutdown disarms a timer that has not fired yet", async () => {
-        // The tests above arm a zero-delay refresh, which has usually fired
-        // before shutdown lands; they therefore prove the `stopped` flag but
-        // not the clear. Here the refresh is a second away, so the timer is
-        // still pending when shutdown lands and only clearing it keeps the
-        // refresh from happening.
         server = await startContractServer({
             token: {...KEYCLOAK_TOKEN, expires_in: 11, refresh_token: "r"},
         });
@@ -352,10 +432,6 @@ describe("token refresh (TSC-110)", () => {
 });
 
 describe("a refresh that goes wrong", () => {
-    /**
-     * A token with a lifetime, so a refresh is scheduled at all. The delay is
-     * `expires_in - 10`, so 11 seconds leaves one second.
-     */
     const SHORT_LIVED = {
         access_token: "access-1",
         refresh_token: "refresh-1",

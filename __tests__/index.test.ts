@@ -35,10 +35,6 @@ describe("public surface (TSC-108, TSC-301)", () => {
         expect(api.ContentType.JSON).toBe("application/json");
     });
 
-    test("names the retired pagination parameter, so a consumer can assert on it", () => {
-        expect(api.RETIRED_PAGINATION_PARAM).toBe("lastTopLevelNodeKey");
-    });
-
     test("does not export the fetch polyfill that used to be a dependency", () => {
         expect(Object.keys(api)).not.toContain("fetchPonyfill");
     });

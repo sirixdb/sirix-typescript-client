@@ -7,7 +7,6 @@ name: npm-publish
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
 jobs:
   publish:
@@ -27,7 +26,6 @@ jobs:
       - run: npm test
       - run: npm run audit:runtime
       - name: Check that package.json matches the release tag
-        if: github.event_name == 'release'
         run: |
           tag="${GITHUB_REF_NAME#v}"
           version="$(node -p "require('./package.json').version")"

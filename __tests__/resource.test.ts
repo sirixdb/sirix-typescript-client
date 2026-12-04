@@ -140,11 +140,16 @@ describe("metadata reads (TSC-103, TSC-108)", () => {
     });
 
     test("a fused member keeps its name and its value is the child array", async () => {
-        const typed = metadataNode;
-        expect(typed.metadata.hash).toEqual(expect.any(String));
-        expect(typed.value[0].key).toBe("a");
-        expect(typed.value[0].metadata.type).toBe("OBJECT_NAMED_NUMBER");
-        expect(typed.value[0].value).toBe(1);
+        sirix.shutdown();
+        await server.stop();
+        server = await startContractServer({resources: {"/testing/test": {body: metadataNode, nodeKeys: [2]}}});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        resource = sirix.database("testing", DBType.JSON).resource("test");
+        const typed = await resource.readWithMetadata({nodeId: 2});
+        expect(typed).toMatchObject({
+            metadata: {hash: "1977654af725e09e"},
+            value: [{key: "a", metadata: {type: "OBJECT_NAMED_NUMBER"}, value: 1}],
+        });
     });
 });
 
@@ -507,6 +512,21 @@ describe("resolving a date to a revision (TSC-104)", () => {
             new Date("2026-02-01T00:00:00.000Z"));
         expect(server.last.query.get("first-revision")).toBe("1");
         expect(server.last.query.get("second-revision")).toBe("2");
+    });
+
+    test("both diff endpoints exclude commits later within the same millisecond", async () => {
+        await withHistory([
+            {revision: 4, revisionTimestamp: "2026-01-02T00:00:00.000500Z"},
+            {revision: 3, revisionTimestamp: "2026-01-01T23:59:59Z"},
+            {revision: 2, revisionTimestamp: "2026-01-01T00:00:00.000500Z"},
+            {revision: 1, revisionTimestamp: "2025-12-31T23:59:59Z"},
+        ]);
+        await resource.diff(new Date("2026-01-01T00:00:00.000Z"), new Date("2026-01-02T00:00:00.000Z"));
+        expect(server.last.query.get("first-revision")).toBe("1");
+        expect(server.last.query.get("second-revision")).toBe("3");
+        await resource.diff(new Date("2026-01-01T00:00:00.001Z"), new Date("2026-01-02T00:00:00.001Z"));
+        expect(server.last.query.get("first-revision")).toBe("2");
+        expect(server.last.query.get("second-revision")).toBe("4");
     });
 
     test("a date one millisecond before a commit skips it", async () => {

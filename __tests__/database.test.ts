@@ -61,6 +61,16 @@ describe("Database (TSC-108, TSC-204)", () => {
         expect(() => sirix.database("xdb", DBType.XML).jsonStore("s")).toThrow(/only available/);
     });
 
+    test("bulk creation sends only its supported options (TSC-204)", async () => {
+        await db.createResources([{name: "one.json", data: "[]"}], {
+            hashType: "ROLLING", useDeweyIDs: true,
+            ...{createOnly: true, replaceOnly: true, commitMessage: "ignored", commitTimestamp: "2026-01-01T00:00:00Z"},
+        });
+        expect(Object.fromEntries(server.last.query)).toEqual({hashType: "ROLLING", useDeweyIDs: "true"});
+        expect(server.last.headers["if-match"]).toBeUndefined();
+        expect(server.last.headers["if-none-match"]).toBeUndefined();
+    });
+
     test("createResources posts a multipart upload (TSC-204)", async () => {
         const res = await db.createResources([{name: "one.json", data: "[]"}]);
         expect(res.status).toBe(201);

@@ -74,8 +74,7 @@ const next = await resource.read({nextTopLevelNodes: 10, startNodeKey: 11});
 
 The cursor parameter is `startNodeKey`. A server at 1.0 rejects the former
 `lastTopLevelNodeKey` with `400` and an error message naming `startNodeKey`; this
-client never sends the old name, and `RETIRED_PAGINATION_PARAM` is exported so you
-can assert that in your own tests.
+client never sends the old name.
 
 ### Metadata
 
@@ -334,6 +333,11 @@ SIRIX_URI=http://127.0.0.1:9443 npm run test:live
 
 Without `SIRIX_URI` they are skipped, and the skip is visible in the report. CI runs
 both suites, the live one against a `sirixdb/sirix` service container.
+
+Pull requests mutate only added or modified TypeScript source files, with a
+20-minute timeout. A Monday schedule and manual CI runs mutate all configured
+source files, with a 60-minute timeout. These CI triggers never publish a package;
+publishing runs only when a release is published.
 
 ## License
 

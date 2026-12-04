@@ -35,7 +35,8 @@ export class NodeXhr {
     }
 
     setRequestHeader(key: string, value: string): void {
-        this.headers[key] = value;
+        const name = key.toLowerCase();
+        this.headers[name] = this.headers[name] === undefined ? value : `${this.headers[name]}, ${value}`;
     }
 
     send(body: string): void {

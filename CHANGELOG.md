@@ -14,7 +14,7 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 - `Sirix.deleteAll()` returns `void` and rejects on failure, instead of returning a
   boolean that could not be told apart from a successful empty delete.
 - `Sirix.query()` returns the parsed `{"rest": […]}` envelope; `queryRaw()` returns
-  the `Response` for callers that want it.
+  the response body as a string.
 - `Resource.read()` with a revision range returns `MultiRevisionEnvelope`, and a
   continuation page returns `RecordPage`; both were previously typed as the value.
 - `Resource.getEtag()` resolves to `undefined` for a resource that stores no hashes,
@@ -35,6 +35,10 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
   and a dropped connection through the same opaque callback.
 - `MetaType.KEYAndChild` is `MetaType.KEY_AND_CHILD_COUNT`, consistent with its
   siblings. The wire value is unchanged.
+
+- Bulk resource creation accepts only `hashType` and `useDeweyIDs` through
+  `BulkCreateResourceParams`; commit fields and existence preconditions belong
+  to single-resource creation.
 
 ### Fixed
 
@@ -103,7 +107,6 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 - Types for the real response shapes: `RecordPage`, `MultiRevisionEnvelope`,
   `QueryResult`, `QueryResultWithPlan`, `ResourceList`, `PathSummary`, `Commit`,
   `RevertResult`, and the fused `OBJECT_NAMED_*` node kinds.
-- `RETIRED_PAGINATION_PARAM`, so a consumer can assert the old name is never sent.
 
 ### Testing and delivery
 
