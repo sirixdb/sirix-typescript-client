@@ -1,19 +1,26 @@
 {
     "compilerOptions": {
         "declaration": true,
-        "lib": [ "es2015", "DOM" ],
+        "lib": ["ES2022", "DOM"],
         "module": "commonjs",
         "moduleResolution": "node",
+        "target": "ES2022",
+        "strict": true,
         "noImplicitAny": true,
-        "removeComments": true,
-        "preserveConstEnums": true,
-        "target": "es5",
+        "noImplicitOverride": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "noFallthroughCasesInSwitch": true,
+        "exactOptionalPropertyTypes": false,
         "esModuleInterop": true,
-        "outDir": "./dist"
+        "forceConsistentCasingInFileNames": true,
+        "skipLibCheck": true,
+        "removeComments": false,
+        "preserveConstEnums": true,
+        "sourceMap": true,
+        "outDir": "./dist",
+        "types": ["node", "jest"]
     },
-    "exclude": [
-        "dist",
-        "__tests__",
-        "resources"
-    ]
+    "include": ["index.ts", "src/**/*.ts"],
+    "exclude": ["dist", "node_modules", "__tests__"]
 }

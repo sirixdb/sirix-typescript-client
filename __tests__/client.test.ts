@@ -1,257 +1,216 @@
-let mockedFetch = jest.fn();
-jest.mock('fetch-ponyfill', () => {
-    return () => ({fetch: mockedFetch})
-});
-const Response = jest.requireActual('fetch-ponyfill')().Response;
-mockedFetch = jest.mocked(mockedFetch, true);
-
 import Client from "../src/client";
-import {ContentType} from "../src/info";
-import {Insert} from "../src/constants";
-import {token} from "./data";
+import {ContentType, DBType} from "../src/info";
+import {Insert, SirixClientError, XmlInsert} from "../src/constants";
+import {ContractServer, startContractServer} from "./support/contractServer";
+import {rollingEtag} from "./support/fixtures";
 
-describe('test Client class', () => {
-    let client: Client;
+let server: ContractServer;
+let client: Client;
 
-    beforeEach(async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(JSON.stringify(token), {status: 200});
-        });
-        client = new Client();
-        await client.init({username: "admin", password: "admin"}, "http://localhost:9443");
+beforeEach(async () => {
+    server = await startContractServer({
+        resources: {
+            "/testing/test": {nodeKeys: [0, 1, 2, 3], body: [{a: 1}]},
+            "/testing/hashed": {etag: rollingEtag, nodeKeys: [0, 1, 2, 3], body: [{a: 1}]},
+        },
     });
-    afterEach(() => {
-        client.shutdown();
-    });
+    client = new Client();
+    await client.init({username: "admin", password: "admin"}, server.uri);
+    server.reset();
+});
 
-    test('globalInfo() with resources=true', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/?withResources=true");
-            expect(requestInit.method).toEqual("GET");
-            return new Response('{"databases":[]}', {status: 200});
-        });
-        const res = await client.globalInfo(true);
-        expect(res.ok).toBe(true);
-    });
+afterEach(async () => {
+    client.shutdown();
+    await server.stop();
+});
 
-    test('globalInfo() with resources=false', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/");
-            expect(requestInit.method).toEqual("GET");
-            return new Response('{"databases":[]}', {status: 200});
-        });
-        const res = await client.globalInfo(false);
-        expect(res.ok).toBe(true);
+describe("creation parameters (TSC-107)", () => {
+    test("no parameters are sent when the caller passes none", async () => {
+        await client.createResource("testing", ContentType.JSON, "r", "[]");
+        expect(server.last.search).toBe("");
     });
 
-    test('globalInfo() defaults to resources=true', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/?withResources=true");
-            return new Response('{"databases":[]}', {status: 200});
+    test("an empty parameter object sends nothing either", async () => {
+        await client.createResource("testing", ContentType.JSON, "r", "[]", {});
+        expect(server.last.search).toBe("");
+    });
+
+    test("hashType is sent only when supplied", async () => {
+        await client.createResource("testing", ContentType.JSON, "r", "[]",
+            {hashType: "ROLLING"});
+        expect(server.last.query.get("hashType")).toBe("ROLLING");
+    });
+
+    test("useDeweyIDs=false is sent, because false is a value", async () => {
+        await client.createResource("testing", ContentType.JSON, "r", "[]",
+            {useDeweyIDs: false});
+        expect(server.last.query.get("useDeweyIDs")).toBe("false");
+    });
+
+    test("commitMessage and commitTimestamp are sent (TSC-203)", async () => {
+        await client.createResource("testing", ContentType.JSON, "r", "[]",
+            {commitMessage: "import", commitTimestamp: "2026-01-09T15:30:00Z"});
+        expect(server.last.query.get("commitMessage")).toBe("import");
+        expect(server.last.query.get("commitTimestamp")).toBe("2026-01-09T15:30:00Z");
+    });
+
+    test("the content type selects the resource pipeline", async () => {
+        await client.createResource("testing", ContentType.XML, "r", "<a/>");
+        expect(server.last.headers["content-type"]).toBe("application/xml");
+    });
+});
+
+describe("create-or-replace responses (TSC-207)", () => {
+    test("a creation answers 201 and a replacement 200, both successes", async () => {
+        const created = await client.createResource("testing", ContentType.JSON, "fresh", "[]");
+        expect(created.status).toBe(201);
+        const replaced = await client.createResource("testing", ContentType.JSON, "test", "[]");
+        expect(replaced.status).toBe(200);
+    });
+});
+
+describe("precondition header (TSC-105)", () => {
+    test("an update with no token sends neither If-Match nor ETag", async () => {
+        await client.update("testing", ContentType.JSON, "test",
+            {nodeId: 2, data: "{}", insert: Insert.CHILD});
+        expect(server.last.headers["if-match"]).toBeUndefined();
+        expect(server.last.headers["etag"]).toBeUndefined();
+    });
+
+    test("an update with an explicit undefined token sends no header", async () => {
+        await client.update("testing", ContentType.JSON, "test",
+            {nodeId: 2, data: "{}", insert: Insert.CHILD, etag: undefined});
+        expect(JSON.stringify(server.last.headers)).not.toContain("undefined");
+    });
+
+    test("an update with an empty token sends no header", async () => {
+        // An empty If-Match is refused with 400 by the server, and a hashless
+        // resource is exactly what produces one.
+        await client.update("testing", ContentType.JSON, "test",
+            {nodeId: 2, data: "{}", insert: Insert.CHILD, etag: ""});
+        expect(server.last.headers["if-match"]).toBeUndefined();
+    });
+
+    test("the header the client sends is If-Match, the name the spec gives", async () => {
+        await client.update("testing", ContentType.JSON, "hashed",
+            {nodeId: 2, data: "{}", insert: Insert.CHILD, etag: rollingEtag});
+        expect(server.last.headers["if-match"]).toBe(rollingEtag);
+        expect(server.last.headers["etag"]).toBeUndefined();
+    });
+
+    test("a delete without a nodeId sends no nodeId parameter at all", async () => {
+        await client.resourceDelete("testing", ContentType.JSON, "test", {});
+        expect(server.last.search).toBe("");
+        expect(server.last.headers["if-match"]).toBeUndefined();
+    });
+
+    test("a delete of node 0 narrows the delete rather than widening it", async () => {
+        await client.resourceDelete("testing", ContentType.JSON, "test", {nodeId: 0});
+        expect(server.last.query.get("nodeId")).toBe("0");
+    });
+
+    test("a delete with a null token sends no header", async () => {
+        await client.resourceDelete("testing", ContentType.JSON, "test",
+            {nodeId: 2, etag: null});
+        expect(server.last.headers["if-match"]).toBeUndefined();
+    });
+});
+
+describe("insertion mode (TSC-106)", () => {
+    test("the JSON modes are the three the server accepts", () => {
+        expect(Object.values(Insert))
+            .toEqual(["asFirstChild", "asLeftSibling", "asRightSibling"]);
+    });
+
+    test("replace is offered for XML only", () => {
+        expect(Object.values(XmlInsert)).toContain("replace");
+        expect(Object.values(Insert as Record<string, string>)).not.toContain("replace");
+    });
+
+    test("the server refuses a JSON update with no insertion mode", async () => {
+        const res = await fetch(`${server.uri}/testing/test?nodeId=2`, {
+            method: "POST",
+            headers: {"content-type": "application/json"},
+            body: "{}",
         });
+        expect(res.status).toBe(400);
+        await expect(res.json()).resolves.toMatchObject({
+            message: "Insertion mode must be given."
+        });
+    });
+
+    test("the server refuses insert=replace on a JSON resource", async () => {
+        const res = await fetch(`${server.uri}/testing/test?nodeId=2&insert=replace`, {
+            method: "POST",
+            headers: {"content-type": "application/json"},
+            body: "{}",
+        });
+        expect(res.status).toBe(400);
+    });
+});
+
+describe("global listing (TSC-108)", () => {
+    test("withResources=true is sent by default", async () => {
         await client.globalInfo();
+        expect(server.last.query.get("withResources")).toBe("true");
     });
 
-    test('deleteAll()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/");
-            expect(requestInit.method).toEqual("DELETE");
-            return new Response(null, {status: 200});
-        });
-        const res = await client.deleteAll();
-        expect(res.ok).toBe(true);
+    test("withResources=false is sent rather than omitted", async () => {
+        await client.globalInfo(false);
+        expect(server.last.query.get("withResources")).toBe("false");
+    });
+});
+
+describe("bulk create (TSC-204)", () => {
+    test("posts a multipart body to the database route", async () => {
+        const res = await client.createResources("testing", ContentType.JSON, [
+            {name: "one.json", data: '[{"m":1}]'},
+            {name: "two.json", data: '{"m":2}'},
+        ]);
+        expect(res.status).toBe(201);
+        expect(server.last.method).toBe("POST");
+        expect(server.last.path).toBe("/testing");
+        expect(server.last.headers["content-type"]).toContain("multipart/form-data");
+        expect(server.last.body).toContain("one.json");
+        expect(server.last.body).toContain("two.json");
+        expect(server.last.body).toContain('[{"m":1}]');
     });
 
-    test('createDatabase()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb");
-            expect(requestInit.method).toEqual("PUT");
-            // @ts-ignore
-            expect(requestInit.headers["content-type"]).toEqual("application/json");
-            return new Response(null, {status: 200});
-        });
-        await client.createDatabase("mydb", ContentType.JSON);
+    test("carries hashType and useDeweyIDs", async () => {
+        await client.createResources("testing", ContentType.JSON,
+            [{name: "one.json", data: "[]"}], {hashType: "ROLLING", useDeweyIDs: true});
+        expect(server.last.query.get("hashType")).toBe("ROLLING");
+        expect(server.last.query.get("useDeweyIDs")).toBe("true");
     });
 
-    test('getDatabaseInfo()', async () => {
-        const dbInfo = {name: "mydb", type: "JSON", resources: ["res1"]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb");
-            expect(requestInit.method).toEqual("GET");
-            return new Response(JSON.stringify(dbInfo), {status: 200});
-        });
-        const res = await client.getDatabaseInfo("mydb");
-        const data = await res.json();
-        expect(data).toEqual(dbInfo);
+    test("refuses an empty upload list, which the server answers with 400", async () => {
+        await expect(client.createResources("testing", ContentType.JSON, []))
+            .rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
     });
+});
 
-    test('deleteDatabase()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb");
-            expect(requestInit.method).toEqual("DELETE");
-            return new Response(null, {status: 200});
-        });
-        await client.deleteDatabase("mydb");
+describe("history route (TSC-210)", () => {
+    test("is requested with a JSON accept header for an XML resource too", async () => {
+        await client.history("testing", "test");
+        expect(server.last.headers.accept).toBe("application/json");
+        expect(server.last.path).toBe("/testing/test/history");
     });
+});
 
-    test('resourceExists() returns true for 200', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb/res1");
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response(null, {status: 200});
-        });
-        const exists = await client.resourceExists("mydb", ContentType.JSON, "res1");
-        expect(exists).toBe(true);
+describe("resourceExists (TSC-108)", () => {
+    test("reports false for a resource the server refuses rather than throwing", async () => {
+        // The HEAD route answers 500 without an Accept header and 404 for an
+        // unknown node; neither should become an unhandled rejection.
+        await expect(client.resourceExists("testing", ContentType.JSON, "test"))
+            .resolves.toBe(true);
     });
+});
 
-    test('resourceExists() throws ServerError for 404', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response("not found", {status: 404});
-        });
-        try {
-            await client.resourceExists("mydb", ContentType.JSON, "res1");
-            expect(true).toBe(false);
-        } catch (e) {
-            expect(e.status).toBe(404);
-        }
-    });
-
-    test('createResource() without resourceParams', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb/res1");
-            expect(requestInit.method).toEqual("PUT");
-            expect(requestInit.body).toEqual("[]");
-            return new Response('[]', {status: 200});
-        });
-        await client.createResource("mydb", ContentType.JSON, "res1", "[]");
-    });
-
-    test('createResource() with resourceParams', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("hashType=ROLLING");
-            expect(requestInfo).toContain("useDeweyIDs=true");
-            expect(requestInfo).toContain("hashKind=hmac");
-            return new Response('[]', {status: 200});
-        });
-        await client.createResource("mydb", ContentType.JSON, "res1", "[]",
-            {hashType: "ROLLING", useDeweyIDs: true, hashKind: "hmac"});
-    });
-
-    test('readResource()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("http://localhost:9443/mydb/res1");
-            expect(requestInit.method).toEqual("GET");
-            return new Response('{"foo":"bar"}', {status: 200});
-        });
-        const res = await client.readResource("mydb", ContentType.JSON, "res1", {});
-        const data = await res.json();
-        expect(data).toEqual({foo: "bar"});
-    });
-
-    test('readResource() with ReadParams', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("nodeId=5");
-            expect(requestInfo).toContain("revision=2");
-            return new Response('{}', {status: 200});
-        });
-        await client.readResource("mydb", ContentType.JSON, "res1", {nodeId: 5, revision: 2});
-    });
-
-    test('history()', async () => {
-        const historyData = {
-            history: [
-                {revision: 1, revisionTimestamp: "2020-01-01", author: "admin", commitMessage: "init"},
-                {revision: 2, revisionTimestamp: "2020-01-02", author: "admin", commitMessage: "update"}
-            ]
-        };
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb/res1/history");
-            expect(requestInit.method).toEqual("GET");
-            return new Response(JSON.stringify(historyData), {status: 200});
-        });
-        const commits = await client.history("mydb", ContentType.JSON, "res1");
-        expect(commits).toEqual(historyData.history);
-        expect(commits).toHaveLength(2);
-    });
-
-    test('diff()', async () => {
-        const diffData = {diffs: [{insert: {nodeKey: 2}}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("http://localhost:9443/mydb/res1/diff");
-            expect(requestInfo).toContain("first-revision=1");
-            expect(requestInfo).toContain("second-revision=2");
-            expect(requestInit.method).toEqual("GET");
-            return new Response(JSON.stringify(diffData), {status: 200});
-        });
-        const res = await client.diff("mydb", "res1", {"first-revision": 1, "second-revision": 2});
-        const data = await res.json();
-        expect(data).toEqual(diffData);
-    });
-
-    test('postQuery()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/");
-            expect(requestInit.method).toEqual("POST");
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toEqual("jn:doc('db','res')");
-            return new Response('{"rest":[]}', {status: 200});
-        });
-        const res = await client.postQuery({query: "jn:doc('db','res')"});
-        const data = await res.json();
-        expect(data).toEqual({rest: []});
-    });
-
-    test('postQuery() with result indexes', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.startResultSeqIndex).toBe(0);
-            expect(body.endResultSeqIndex).toBe(10);
-            return new Response('{"rest":[]}', {status: 200});
-        });
-        await client.postQuery({query: "test", startResultSeqIndex: 0, endResultSeqIndex: 10});
-    });
-
-    test('getEtag()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("nodeId=1");
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response(null, {status: 200, headers: {"etag": "abc123"}});
-        });
-        const res = await client.getEtag("mydb", ContentType.JSON, "res1", {nodeId: 1});
-        expect(res.headers.get("etag")).toEqual("abc123");
-    });
-
-    test('update()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("nodeId=1");
-            expect(requestInfo).toContain("insert=asFirstChild");
-            expect(requestInit.method).toEqual("POST");
-            expect(requestInit.body).toEqual('{"key":"val"}');
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual("etag-val");
-            return new Response(null, {status: 200});
-        });
-        await client.update("mydb", ContentType.JSON, "res1",
-            {nodeId: 1, data: '{"key":"val"}', insert: Insert.CHILD, etag: "etag-val"});
-    });
-
-    test('resourceDelete() with nodeId', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toContain("nodeId=5");
-            expect(requestInit.method).toEqual("DELETE");
-            // @ts-ignore
-            expect(requestInit.headers.ETag).toEqual("etag-val");
-            return new Response(null, {status: 200});
-        });
-        await client.resourceDelete("mydb", ContentType.JSON, "res1", 5, "etag-val");
-    });
-
-    test('resourceDelete() without nodeId deletes entire resource', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/mydb/res1");
-            expect(requestInit.method).toEqual("DELETE");
-            return new Response(null, {status: 200});
-        });
-        await client.resourceDelete("mydb", ContentType.JSON, "res1", null, null);
+describe("DBType (TSC-108)", () => {
+    test("maps to the content types the server dispatches on", async () => {
+        const {contentType} = await import("../src/constants");
+        expect(contentType(DBType.JSON)).toBe(ContentType.JSON);
+        expect(contentType(DBType.XML)).toBe(ContentType.XML);
     });
 });

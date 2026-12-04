@@ -1,4 +1,4 @@
-import {ContentType, DatabaseInfo, DBType} from './info'
+import {ContentType, CreateResourceParams, DBType, ResourceList, ResourceUpload} from './info'
 
 import Resource from './resource';
 import JsonStore from './jsonStore';
@@ -18,23 +18,23 @@ export default class Database {
     private readonly contentType: ContentType;
 
     /**
-     * create
+     * `PUT /{database}` — create the database.
+     *
+     * The request `Content-Type` fixes the database type; a body is ignored.
+     * Creating a database that already exists is a no-op that still answers
+     * 201.
      */
     public create(): Promise<Response> {
         return this._client.createDatabase(this.name, this.contentType);
     }
 
-    /**
-     * resource
-     */
     public resource(name: string): Resource {
         return new Resource(this.name, name, this.dbType, this.contentType,
             this._client);
     }
 
     /**
-     * jsonStore - returns a JsonStore instance for high-level JSON document operations.
-     * Only valid for JSON-type databases.
+     * A {@link JsonStore} for high-level document operations. JSON only.
      */
     public jsonStore(name: string): JsonStore {
         if (this.dbType !== DBType.JSON) {
@@ -44,18 +44,28 @@ export default class Database {
     }
 
     /**
-     * getInfo
+     * `POST /{database}` — create several resources from one multipart upload.
+     *
+     * Each upload becomes a resource named after its file, the database is
+     * created when missing, and all uploads must match this database's type.
+     * Files are imported in order and the request fails on the first one that
+     * cannot be imported; resources imported before the failure remain.
      */
-    public getInfo(): Promise<DatabaseInfo> {
-        return this._client.getDatabaseInfo(this.name)
-            .then(res => {
-                return res.json();
-            });
+    public createResources(uploads: ResourceUpload[],
+                           resourceParams?: CreateResourceParams): Promise<Response> {
+        return this._client.createResources(this.name, this.contentType, uploads, resourceParams);
     }
 
     /**
-     * delete
+     * `GET /{database}` — the names of this database's resources.
+     *
+     * This route answers `{"resources": […]}`; the `{name, type, resources?}`
+     * shape belongs to the global listing, `Sirix.getInfo()`.
      */
+    public getInfo(): Promise<ResourceList> {
+        return this._client.getDatabaseInfo(this.name);
+    }
+
     public delete(): Promise<Response> {
         return this._client.deleteDatabase(this.name);
     }

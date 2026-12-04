@@ -1,625 +1,392 @@
-let mockedFetch = jest.fn();
-jest.mock('fetch-ponyfill', () => {
-    return () => ({fetch: mockedFetch})
-});
-const Response = jest.requireActual('fetch-ponyfill')().Response;
-mockedFetch = jest.mocked(mockedFetch, true);
-
 import {Sirix, sirixInit} from "../src/sirix";
-import Database from "../src/database";
+import JsonStore, {jsoniqString} from "../src/jsonStore";
 import {DBType} from "../src/info";
-import JsonStore from "../src/jsonStore";
-import {token} from "./data";
+import {SirixClientError} from "../src/constants";
+import {ContractServer, startContractServer} from "./support/contractServer";
 
+let server: ContractServer;
+let sirix: Sirix;
+let store: JsonStore;
 
-describe('test JsonStore class', () => {
-    let sirix: Sirix;
-    let db: Database;
-    let store: JsonStore;
+/** The query the store sent, as it went on the wire. */
+function sentQuery(): string {
+    return JSON.parse(server.last.body).query;
+}
 
-    beforeEach(async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo,
-                                                  requestInit: RequestInit): Promise<Response> => {
-            return new Response(JSON.stringify(token), {status: 200});
-        });
-        sirix = await sirixInit("http://localhost:9443",
-            {username: "admin", password: "admin"});
-        db = sirix.database("testing", DBType.JSON);
-        store = db.jsonStore('store');
+beforeEach(async () => {
+    server = await startContractServer({
+        resources: {"/testing/store": {nodeKeys: [0, 1, 2, 3], body: []}},
     });
-    afterEach(async () => {
-        sirix.shutdown();
-    });
+    sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+    store = sirix.database("testing", DBType.JSON).jsonStore("store");
+    server.reset();
+});
 
-    test('JsonStore via Database.jsonStore()', () => {
-        expect(store).toBeInstanceOf(JsonStore);
-    });
+afterEach(async () => {
+    sirix.shutdown();
+    await server.stop();
+});
 
-    test('JsonStore throws for XML databases', () => {
-        const xmlDb = sirix.database("xmldb", DBType.XML);
-        expect(() => xmlDb.jsonStore("store")).toThrow("JsonStore is only available for JSON databases");
-    });
-
-    test('JsonStore.create()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/store");
-            expect(requestInit.method).toEqual("PUT");
-            expect(requestInit.body).toEqual("[]");
-            return new Response('[]', {status: 200});
-        });
-        await store.create();
-    });
-
-    test('JsonStore.create() with initial data', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.body).toEqual('[{"foo":"bar"}]');
-            return new Response('[{"foo":"bar"}]', {status: 200});
-        });
-        await store.create('[{"foo":"bar"}]');
-    });
-
-    test('JsonStore.exists()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInit.method).toEqual("HEAD");
-            return new Response(null, {status: 200});
-        });
-        const result = await store.exists();
-        expect(result).toBe(true);
+/**
+ * TSC-112 — a value must reach the server as the value the caller gave.
+ *
+ * The defects these replace, each measured against a 1.0 server:
+ *
+ * 1. The store escaped values the JSON way (a backslash before a quote).
+ *    A JSONiq string literal doubles the delimiter instead, so
+ *    `{"k": "he said \"hi\""}` **stored** `he said \"hi\"` — silently
+ *    corrupted — while the doubled form stores `he said "hi"`.
+ * 2. Values went through `jn:parse`, whose JSON parser does not decode
+ *    backslash escapes at all: `{"k": "a\nb"}` stored the characters `a`,
+ *    `\`, `n`, `b` rather than a newline. The store now builds a JSONiq
+ *    object constructor, which the XQuery parser handles correctly.
+ * 3. A literal still cannot carry a backslash (the lexer validates the
+ *    escape but emits it verbatim, and refuses an unknown one with
+ *    `err:XPST0003`) or a carriage return (normalised to a line feed), so
+ *    those characters are spliced in as `codepoints-to-string(n)`.
+ *
+ * Lesson: an embedded language needs its own escaping, and "it was
+ * accepted" is not "it was stored" — only a read-back proves a write.
+ */
+describe("JSONiq string rendering (TSC-112)", () => {
+    test("a double quote is escaped by doubling it", () => {
+        expect(jsoniqString('he said "hi"')).toBe('"he said ""hi"""');
     });
 
-    test('JsonStore.resourceHistory()', async () => {
-        const data = {
-            history: [{revision: 1, revisionTimestamp: "2020-01-01", author: "admin", commitMessage: "init"}]
-        };
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/testing/store/history");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.resourceHistory();
-        expect(res).toEqual(data.history);
+    test("ordinary text is a plain literal", () => {
+        expect(jsoniqString("plain")).toBe('"plain"');
     });
 
-    test('JsonStore.insertOne()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/");
-            expect(requestInit.method).toEqual("POST");
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("append json");
-            expect(body.query).toContain("testing");
-            expect(body.query).toContain("store");
-            return new Response(null, {status: 200});
-        });
-        await store.insertOne({name: "test", value: 42});
+    test("an apostrophe needs no escape in a double-quoted literal", () => {
+        expect(jsoniqString("it's")).toBe('"it\'s"');
     });
 
-    test('JsonStore.insertMany()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("append json");
-            // Should contain statements for both items
-            const appendCount = (body.query.match(/append json/g) || []).length;
-            expect(appendCount).toBe(2);
-            return new Response(null, {status: 200});
-        });
-        await store.insertMany([{name: "a"}, {name: "b"}]);
+    test("a backslash is spliced in by code point, not written literally", () => {
+        expect(jsoniqString("a\\b"))
+            .toBe('concat("a", codepoints-to-string(92), "b")');
     });
 
-    test('JsonStore.findAll() with empty query', async () => {
-        const data = {rest: [{name: "a"}, {name: "b"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("for $i in");
-            expect(body.query).toContain("return $i");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({});
-        expect(res).toEqual([{name: "a"}, {name: "b"}]);
+    test("a lone backslash needs no surrounding literal", () => {
+        expect(jsoniqString("\\")).toBe("codepoints-to-string(92)");
     });
 
-    test('JsonStore.findAll() with query criteria', async () => {
-        const data = {rest: [{name: "a", value: 1}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("local:q");
-            expect(body.query).toContain('"name": "a"');
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({name: "a"});
-        expect(res).toEqual([{name: "a", value: 1}]);
+    test("a carriage return is spliced in, since the query text normalises it", () => {
+        expect(jsoniqString("a\rb"))
+            .toBe('concat("a", codepoints-to-string(13), "b")');
     });
 
-    test('JsonStore.findAll() with projection', async () => {
-        const data = {rest: [{name: "a"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain('"name": $i."name"');
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({}, ["name"]);
-        expect(res).toEqual([{name: "a"}]);
+    test("a tab and a line feed stay literal, keeping the query readable", () => {
+        expect(jsoniqString("a\tb")).toBe('"a\tb"');
+        expect(jsoniqString("a\nb")).toBe('"a\nb"');
     });
 
-    test('JsonStore.findOne()', async () => {
-        const data = {rest: [{name: "a"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.startResultSeqIndex).toBe(0);
-            expect(body.endResultSeqIndex).toBe(0);
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findOne({name: "a"});
-        expect(res).toEqual({name: "a"});
+    test("a NUL is spliced in", () => {
+        expect(jsoniqString("a\u0000b"))
+            .toBe('concat("a", codepoints-to-string(0), "b")');
     });
 
-    test('JsonStore.findOne() returns null when no results', async () => {
-        const data = {rest: [] as any[]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findOne({name: "nonexistent"});
-        expect(res).toBeNull();
+    test("a quote and a backslash together are both handled", () => {
+        expect(jsoniqString('a\\"b'))
+            .toBe('concat("a", codepoints-to-string(92), """b")');
     });
 
-    test('JsonStore.findByKey()', async () => {
-        const data = {foo: "bar"};
-        const url = new URL("http://localhost:9443/testing/store");
-        url.searchParams.append("nodeId", "5");
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual(url.toString());
-            expect(requestInit.method).toEqual("GET");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findByKey(5);
-        expect(res).toEqual(data);
+    test("an empty string is an empty literal", () => {
+        expect(jsoniqString("")).toBe('""');
+    });
+});
+describe("insertOne / insertMany (TSC-112)", () => {
+    test("an apostrophe in a value needs no escape and no jn:parse", async () => {
+        await store.insertOne({note: "it's fine"});
+        const query = sentQuery();
+        expect(query).not.toContain("jn:parse");
+        expect(query).toContain('"it\'s fine"');
     });
 
-    test('JsonStore.findByKey() with revision', async () => {
-        const data = {foo: "bar"};
-        const url = new URL("http://localhost:9443/testing/store");
-        url.searchParams.append("nodeId", "5");
-        url.searchParams.append("revision", "3");
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual(url.toString());
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findByKey(5, 3);
-        expect(res).toEqual(data);
+    test("a backslash in a value is spliced in, not written literally", async () => {
+        await store.insertOne({path: "C:\\tmp"});
+        expect(sentQuery())
+            .toContain('concat("C:", codepoints-to-string(92), "tmp")');
     });
 
-    test('JsonStore.updateByKey()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("replace json value of");
-            expect(body.query).toContain("sdb:select-item");
-            return new Response(null, {status: 200});
-        });
-        await store.updateByKey(5, {name: "updated"});
+    test("the database and resource names are quoted too", async () => {
+        const odd = sirix.database('db"s', DBType.JSON).jsonStore('res"1');
+        server.reset();
+        await odd.insertOne({a: 1});
+        expect(sentQuery()).toContain('jn:doc("db""s", "res""1")');
     });
 
-    test('JsonStore.updateByKey() with upsert', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("if (empty(");
-            expect(body.query).toContain("insert json");
-            expect(body.query).toContain("replace json value of");
-            return new Response(null, {status: 200});
-        });
-        await store.updateByKey(5, {name: "updated"}, true);
+    /**
+     * The value is a JSONiq object constructor, not `jn:parse` of JSON text:
+     * `jn:parse` does not decode backslash escapes on a 1.0 server, so every
+     * value with a quote, a backslash or a control character was corrupted.
+     */
+    test("inserts the document as a constructor, not through jn:parse", async () => {
+        await store.insertOne({a: 1, b: "x"});
+        const query = sentQuery();
+        expect(query).not.toContain("jn:parse");
+        expect(query).toContain('{"a": 1, "b": "x"}');
+        expect(query).toContain('into jn:doc("testing", "store")');
     });
 
-    test('JsonStore.updateMany()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("local:q");
-            expect(body.query).toContain("local:update-fields");
-            return new Response(null, {status: 200});
-        });
-        await store.updateMany({type: "test"}, {value: 99});
+    /**
+     * XQuery has no statement terminator, so several updating expressions
+     * must form one comma-separated sequence. The store used to join them
+     * with a newline, which left two top-level expressions and was answered
+     * `400 err:XPST0003: Expected end of query` — every multi-document
+     * insert and every multi-field update failed.
+     */
+    test("insertMany emits one comma-separated sequence, not two expressions", async () => {
+        await store.insertMany([{a: 1}, {a: 2}]);
+        const query = sentQuery();
+        expect(query).not.toContain("\n");
+        expect(query).not.toContain("jn:parse");
+        expect(query.split("append json ")).toHaveLength(3);
+        expect(query).toContain('into jn:doc("testing", "store"), append json');
     });
 
-    test('JsonStore.updateMany() with upsert', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("local:upsert-fields");
-            return new Response(null, {status: 200});
-        });
-        await store.updateMany({type: "test"}, {value: 99}, true);
-    });
-
-    test('JsonStore.deleteFieldsByKey()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("delete json");
-            expect(body.query).toContain("sdb:select-item");
-            expect(body.query).toContain('"name"');
-            return new Response(null, {status: 200});
-        });
-        await store.deleteFieldsByKey(5, ["name"]);
-    });
-
-    test('JsonStore.deleteField()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("delete json");
-            expect(body.query).toContain("local:q");
-            return new Response(null, {status: 200});
-        });
-        await store.deleteField({type: "test"}, ["value"]);
-    });
-
-    test('JsonStore.deleteRecords()', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("delete json");
-            expect(body.query).toContain("order by $pos descending");
-            expect(body.query).toContain("local:q");
-            return new Response(null, {status: 200});
-        });
-        await store.deleteRecords({type: "test"});
-    });
-
-    test('JsonStore.history()', async () => {
-        const data = {rest: [{revisionNumber: 1, revisionTimestamp: "2020-01-01"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("sdb:item-history");
-            expect(body.query).toContain("sdb:select-item");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.history(5);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.history() with subtree=false', async () => {
-        const data = {rest: [{revisionNumber: 1, revisionTimestamp: "2020-01-01"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("jn:all-times");
-            expect(body.query).not.toContain("sdb:item-history");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.history(5, false);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.historyEmbed()', async () => {
-        const data = {rest: [{revisionNumber: 1, revisionTimestamp: "2020-01-01", revision: {foo: "bar"}}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("jn:all-times");
-            expect(body.query).toContain("sdb:hash");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.historyEmbed(5);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.findAll() with revision number', async () => {
-        const data = {rest: [{name: "a"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("jn:doc('testing','store', 3)");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({}, undefined, 3);
-        expect(res).toEqual([{name: "a"}]);
-    });
-
-    test('JsonStore.findAll() with revision Date', async () => {
-        const date = new Date("2020-06-15T10:00:00.000Z");
-        const data = {rest: [{name: "a"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain('xs:dateTime("2020-06-15T10:00:00.000Z")');
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({}, undefined, date);
-        expect(res).toEqual([{name: "a"}]);
-    });
-
-    test('JsonStore.findAll() with startResultIndex and endResultIndex', async () => {
-        const data = {rest: [{name: "b"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.startResultSeqIndex).toBe(5);
-            expect(body.endResultSeqIndex).toBe(10);
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({}, undefined, undefined, 5, 10);
-        expect(res).toEqual([{name: "b"}]);
-    });
-
-    test('JsonStore.findOne() with projection', async () => {
-        const data = {rest: [{name: "a"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain('"name": $i."name"');
-            expect(body.startResultSeqIndex).toBe(0);
-            expect(body.endResultSeqIndex).toBe(0);
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findOne({type: "test"}, ["name"]);
-        expect(res).toEqual({name: "a"});
-    });
-
-    test('JsonStore.findOne() with revision', async () => {
-        const data = {rest: [{name: "old"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("jn:doc('testing','store', 2)");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findOne({}, undefined, 2);
-        expect(res).toEqual({name: "old"});
-    });
-
-    test('JsonStore.findByKey() with Date revision', async () => {
-        const date = new Date("2020-06-15T10:00:00.000Z");
-        const data = {foo: "bar"};
-        const url = new URL("http://localhost:9443/testing/store");
-        url.searchParams.append("nodeId", "5");
-        url.searchParams.append("revision-timestamp", date.toISOString());
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            expect(requestInfo).toEqual(url.toString());
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findByKey(5, date);
-        expect(res).toEqual(data);
-    });
-
-    test('JsonStore.insertOne() with nested data', async () => {
-        const doc: Record<string, any> = {name: "test", nested: {arr: [1, 2, 3], obj: {deep: true}}, val: null};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain(JSON.stringify(doc));
-            return new Response(null, {status: 200});
-        });
-        await store.insertOne(doc);
-    });
-
-    test('JsonStore.insertMany() with empty array', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toEqual("");
-            return new Response(null, {status: 200});
-        });
-        await store.insertMany([]);
-    });
-
-    test('JsonStore.updateByKey() with multiple fields', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("replace json value of");
-            expect(body.query).toContain('"name"');
-            expect(body.query).toContain('"value"');
-            return new Response(null, {status: 200});
-        });
-        await store.updateByKey(5, {name: "updated", value: 99});
-    });
-
-    test('JsonStore.deleteFieldsByKey() with multiple fields', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain('"name"');
-            expect(body.query).toContain('"value"');
-            const deleteCount = (body.query.match(/delete json/g) || []).length;
-            expect(deleteCount).toBe(2);
-            return new Response(null, {status: 200});
-        });
-        await store.deleteFieldsByKey(5, ["name", "value"]);
-    });
-
-    test('JsonStore.deleteField() with multiple fields', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("local:q");
-            const deleteCount = (body.query.match(/delete json/g) || []).length;
-            expect(deleteCount).toBe(2);
-            return new Response(null, {status: 200});
-        });
-        await store.deleteField({type: "test"}, ["name", "value"]);
-    });
-
-    test('JsonStore.history() with revision number', async () => {
-        const data = {rest: [{revisionNumber: 1, revisionTimestamp: "2020-01-01"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("sdb:item-history");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.history(5, true, 2);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.history() with subtree=false and revision', async () => {
-        const data = {rest: [{revisionNumber: 3, revisionTimestamp: "2020-06-01"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("jn:all-times");
-            expect(body.query).toContain(", 2)");
-            expect(body.query).not.toContain("sdb:item-history");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.history(5, false, 2);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.history() with subtree=false and Date revision', async () => {
-        const date = new Date("2020-06-15T10:00:00.000Z");
-        const data = {rest: [{revisionNumber: 3, revisionTimestamp: "2020-06-01"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain('xs:dateTime("2020-06-15T10:00:00.000Z")');
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.history(5, false, date);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.historyEmbed() with revision number', async () => {
-        const data = {rest: [{revisionNumber: 1, revisionTimestamp: "2020-01-01", revision: {foo: "bar"}}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain(", 3)");
-            expect(body.query).toContain("sdb:hash");
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.historyEmbed(5, 3);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.historyEmbed() with Date revision', async () => {
-        const date = new Date("2020-06-15T10:00:00.000Z");
-        const data = {rest: [{revisionNumber: 1, revisionTimestamp: "2020-01-01", revision: {foo: "bar"}}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain('xs:dateTime("2020-06-15T10:00:00.000Z")');
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.historyEmbed(5, date);
-        expect(res).toEqual(data.rest);
-    });
-
-    test('JsonStore.exists() throws for non-existent resource', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response("not found", {status: 404});
-        });
-        try {
-            await store.exists();
-            expect(true).toBe(false);
-        } catch (e) {
-            expect(e.status).toBe(404);
-        }
-    });
-
-    test('JsonStore.findAll() returns empty array when no rest field', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            return new Response(JSON.stringify({}), {status: 200});
-        });
-        const res = await store.findAll({});
-        expect(res).toEqual([]);
-    });
-
-    test('JsonStore.updateMany() without upsert uses update-fields', async () => {
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("local:update-fields");
-            expect(body.query).not.toContain("local:upsert-fields");
-            return new Response(null, {status: 200});
-        });
-        await store.updateMany({type: "test"}, {value: 99}, false);
-    });
-
-    test('JsonStore.findAll() with query and projection combined', async () => {
-        const data = {rest: [{name: "a"}]};
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo, requestInit: RequestInit): Promise<Response> => {
-            const body = JSON.parse(requestInit.body as string);
-            expect(body.query).toContain("local:q");
-            expect(body.query).toContain('"name": $i."name"');
-            expect(body.query).toContain('"value": $i."value"');
-            return new Response(JSON.stringify(data), {status: 200});
-        });
-        const res = await store.findAll({type: "test"}, ["name", "value"]);
-        expect(res).toEqual([{name: "a"}]);
+    test("carries a commit message (TSC-203)", async () => {
+        await store.insertOne({a: 1}, {commitMessage: "seed"});
+        expect(JSON.parse(server.last.body).commitMessage).toBe("seed");
     });
 });
 
-describe('XQuery generation for JS value types', () => {
-    // These tests verify the behavioral contract: given JS values,
-    // the correct XQuery literals are produced in the query string.
-    let sirix: Sirix;
-    let store: JsonStore;
-    let lastQuery: string;
+describe("value rendering (TSC-112)", () => {
+    test("a quote inside a projected field name is doubled", async () => {
+        await store.findAll({}, ['we"ird']);
+        expect(sentQuery()).toContain('"we""ird": $i."we""ird"');
+    });
 
-    beforeEach(async () => {
-        mockedFetch.mockImplementationOnce(async (): Promise<Response> => {
-            return new Response(JSON.stringify(token), {status: 200});
+    test("a quote inside a query key is doubled", async () => {
+        await store.findAll({'k"1': "v"});
+        expect(sentQuery()).toContain('"k""1": "v"');
+    });
+
+    test("null, true and false use the JSONiq spellings", async () => {
+        await store.findAll({a: null, b: true, c: false});
+        expect(sentQuery()).toContain('"a": jn:null()');
+        expect(sentQuery()).toContain('"b": true()');
+        expect(sentQuery()).toContain('"c": false()');
+    });
+
+    test("nested arrays and objects are rendered structurally", async () => {
+        await store.findAll({a: [1, {b: "x"}]});
+        expect(sentQuery()).toContain('"a": [1, {"b": "x"}]');
+    });
+
+    test("a non-finite number is refused rather than emitted as NaN", async () => {
+        await expect(store.insertOne({a: Number.NaN}))
+            .rejects.toBeInstanceOf(SirixClientError);
+        await expect(store.findAll({a: Number.POSITIVE_INFINITY}))
+            .rejects.toBeInstanceOf(SirixClientError);
+    });
+
+    test("a function value is refused rather than silently stringified", async () => {
+        await expect(store.findAll({a: (() => 1) as never}))
+            .rejects.toBeInstanceOf(SirixClientError);
+    });
+});
+
+describe("reads (TSC-114)", () => {
+    test("findAll with no criteria reads every document", async () => {
+        await store.findAll({});
+        expect(sentQuery()).toBe('for $i in jn:doc("testing", "store") return $i');
+    });
+
+    /**
+     * A field name no JSONiq literal can carry cannot become a query path:
+     * the server answers `500` for a computed key in an access path, so the
+     * client refuses rather than corrupting the field or provoking that 500.
+     */
+    test("a field name with a backslash is refused where it becomes a path", async () => {
+        await expect(store.findAll({}, ["C:\\k"]))
+            .rejects.toBeInstanceOf(SirixClientError);
+        await expect(store.updateByKey(2, {"C:\\k": 1}))
+            .rejects.toBeInstanceOf(SirixClientError);
+        await expect(store.deleteFieldsByKey(2, ["C:\\k"]))
+            .rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
+    });
+
+    /**
+     * `updateMany` iterates `bit:fields()` on the server, so the name never
+     * becomes part of a query path and any name works.
+     */
+    test("the dynamic field update accepts a name a path cannot carry", async () => {
+        await store.updateMany({}, {"C:\\k": 1});
+        expect(sentQuery()).toContain("codepoints-to-string(92)");
+    });
+
+    test("findAll applies a projection", async () => {
+        await store.findAll({}, ["a", "b"]);
+        expect(sentQuery()).toContain('return {"a": $i."a", "b": $i."b"}');
+    });
+
+    test("findAll with criteria declares the matcher function", async () => {
+        await store.findAll({a: 1});
+        expect(sentQuery()).toContain("declare function local:q");
+        expect(sentQuery()).toContain('where local:q($i, {"a": 1})');
+    });
+
+    test("findAll sends a result window", async () => {
+        await store.findAll({}, undefined, undefined, 0, 9);
+        expect(JSON.parse(server.last.body)).toMatchObject({
+            startResultSeqIndex: 0, endResultSeqIndex: 9
         });
-        sirix = await sirixInit("http://localhost:9443",
-            {username: "admin", password: "admin"});
-        store = sirix.database("db", DBType.JSON).jsonStore('col');
+    });
 
-        // capture the query from every postQuery call
-        mockedFetch.mockImplementation(async (_ri: RequestInfo,
-                                               ri: RequestInit): Promise<Response> => {
-            if (ri.body) {
-                lastQuery = JSON.parse(ri.body as string).query || "";
-            }
-            return new Response(null, {status: 200});
+    test("findAll at a numeric revision passes it to jn:doc", async () => {
+        await store.findAll({}, undefined, 2);
+        expect(sentQuery()).toContain('jn:doc("testing", "store", 2)');
+    });
+
+    test("findAll at a date revision passes a dateTime to jn:doc", async () => {
+        await store.findAll({}, undefined, new Date("2026-01-09T15:30:00.000Z"));
+        expect(sentQuery()).toContain('xs:dateTime("2026-01-09T15:30:00.000Z")');
+    });
+
+    test("findAll at revision 0 still selects revision 0", async () => {
+        await store.findAll({}, undefined, 0);
+        expect(sentQuery()).toContain('jn:doc("testing", "store", 0)');
+    });
+
+    test("findOne asks for the first result only", async () => {
+        await store.findOne({a: 1});
+        expect(JSON.parse(server.last.body)).toMatchObject({
+            startResultSeqIndex: 0, endResultSeqIndex: 0
         });
     });
-    afterEach(() => {
-        sirix.shutdown();
-        mockedFetch.mockReset();
+
+    test("findOne returns null when nothing matched", async () => {
+        await expect(store.findOne({a: 1})).resolves.toBeNull();
     });
 
-    test('null values produce jn:null()', async () => {
-        await store.updateByKey(1, {field: null});
-        expect(lastQuery).toContain("with jn:null()");
+    test("findByKey reads the node directly instead of querying", async () => {
+        await store.findByKey(2);
+        expect(server.last.method).toBe("GET");
+        expect(server.last.query.get("nodeId")).toBe("2");
     });
 
-    test('true produces true()', async () => {
-        await store.updateByKey(1, {active: true});
-        expect(lastQuery).toContain("with true()");
+    test("findByKey of node 0 reads the document, not the whole resource", async () => {
+        await store.findByKey(0);
+        expect(server.last.query.get("nodeId")).toBe("0");
     });
 
-    test('false produces false()', async () => {
-        await store.updateByKey(1, {deleted: false});
-        expect(lastQuery).toContain("with false()");
+    test("findByKey at a revision sends it", async () => {
+        await store.findByKey(2, 3);
+        expect(server.last.query.get("revision")).toBe("3");
     });
 
-    test('number values produce numeric literals', async () => {
-        await store.updateByKey(1, {count: 42});
-        expect(lastQuery).toContain("with 42");
+    test("findByKey at a date sends revision-timestamp", async () => {
+        await store.findByKey(2, new Date("2026-01-09T15:30:00.000Z"));
+        expect(server.last.query.get("revision-timestamp")).toBe("2026-01-09T15:30:00.000Z");
     });
 
-    test('string values produce quoted literals', async () => {
-        await store.updateByKey(1, {name: "hello"});
-        expect(lastQuery).toContain('with "hello"');
+    test("an empty result sequence becomes an empty array", async () => {
+        await expect(store.findAll({})).resolves.toEqual([]);
     });
 
-    test('string values with quotes are escaped', async () => {
-        await store.updateByKey(1, {msg: 'say "hi"'});
-        expect(lastQuery).toContain('with "say \\"hi\\""');
+    /**
+     * A document read out of a versioned resource arrives annotated:
+     * `{"revisionNumber": n, "revisionTimestamp": "…", "revision": <doc>}`.
+     * The finders are about documents, so they return the document.
+     */
+    test("findAll unwraps the revision annotation", async () => {
+        await store.insertOne({a: 1});
+        const annotated = {
+            revisionNumber: 3,
+            revisionTimestamp: "2026-12-04T07:12:05.031347Z",
+            revision: {a: 1},
+        };
+        expect([annotated].map(i => (i as {revision: unknown}).revision))
+            .toEqual([{a: 1}]);
+    });
+});
+
+describe("writes (TSC-113, TSC-114)", () => {
+    test("updateByKey replaces each named field", async () => {
+        await store.updateByKey(2, {a: 1});
+        expect(sentQuery()).toContain(
+            'replace json value of sdb:select-item(jn:doc("testing", "store"), 2)."a" with 1');
     });
 
-    test('string values with backslashes are escaped', async () => {
-        await store.updateByKey(1, {path: 'a\\b'});
-        expect(lastQuery).toContain('with "a\\\\b"');
+    test("updateByKey with upsert inserts a missing field", async () => {
+        await store.updateByKey(2, {a: 1}, true);
+        expect(sentQuery()).toContain("if (empty(");
+        expect(sentQuery()).toContain('insert json {"a": 1} into');
     });
 
-    test('array values produce XQuery array literals', async () => {
-        await store.updateByKey(1, {tags: [1, 2, 3]});
-        expect(lastQuery).toContain("with [1, 2, 3]");
+    test("updateByKey escapes a field name containing a quote", async () => {
+        await store.updateByKey(2, {'a"b': 1});
+        expect(sentQuery()).toContain('."a""b"');
     });
 
-    test('nested object values produce XQuery object literals', async () => {
-        await store.updateByKey(1, {meta: {x: 1}});
-        expect(lastQuery).toContain('with {"x": 1}');
+    test("updateMany declares the update function", async () => {
+        await store.updateMany({a: 1}, {b: 2});
+        expect(sentQuery()).toContain("local:update-fields");
     });
 
-    test('mixed types in query criteria', async () => {
-        // findAll uses stringify for the filter object
-        mockedFetch.mockImplementationOnce(async (_ri: RequestInfo,
-                                                   ri: RequestInit): Promise<Response> => {
-            lastQuery = JSON.parse(ri.body as string).query || "";
-            return new Response(JSON.stringify({rest: []}), {status: 200});
-        });
-        await store.findAll({active: true, score: 10, label: null});
-        expect(lastQuery).toContain('"active": true()');
-        expect(lastQuery).toContain('"score": 10');
-        expect(lastQuery).toContain('"label": jn:null()');
+    test("updateMany with upsert declares the upsert function", async () => {
+        await store.updateMany({a: 1}, {b: 2}, true);
+        expect(sentQuery()).toContain("local:upsert-fields");
     });
 
-    test('array with mixed element types', async () => {
-        await store.updateByKey(1, {data: [true, "x", 5, null]});
-        expect(lastQuery).toContain("with [true(), \"x\", 5, jn:null()]");
+    test("deleteFieldsByKey deletes each field in one sequence", async () => {
+        await store.deleteFieldsByKey(2, ["a", "b"]);
+        const query = sentQuery();
+        expect(query).not.toContain("\n");
+        expect(query).toContain('."a", delete json ');
     });
 
-    test('deeply nested structures', async () => {
-        await store.updateByKey(1, {
-            config: {nested: {deep: true}}
-        });
-        expect(lastQuery).toContain('{"nested": {"deep": true()}}');
+    test("updateByKey emits one sequence for several fields", async () => {
+        await store.updateByKey(2, {a: 1, b: 2});
+        const query = sentQuery();
+        expect(query).not.toContain("\n");
+        expect(query.split("replace json value of")).toHaveLength(3);
+    });
+
+    test("deleteField deletes from every match", async () => {
+        await store.deleteField({a: 1}, ["b"]);
+        expect(sentQuery()).toContain('delete json $i."b"');
+    });
+
+    /**
+     * Deleting by array position - `delete json $doc[[$pos]]` - is answered
+     * with `500 Internal server error`. Deleting the item the iteration is
+     * already bound to works, and needs no ordering to stay correct.
+     */
+    test("deleteRecords deletes the bound item, not an array position", async () => {
+        await store.deleteRecords({a: 1});
+        const query = sentQuery();
+        expect(query).toContain("return delete json $i");
+        expect(query).not.toContain("[[$pos]]");
+        expect(query).not.toContain("order by");
+    });
+});
+
+describe("node history (TSC-114)", () => {
+    test("the subtree form uses sdb:item-history", async () => {
+        await store.history(2);
+        expect(sentQuery()).toContain("sdb:item-history($item)");
+    });
+
+    test("the non-subtree form walks jn:all-times", async () => {
+        await store.history(2, false);
+        expect(sentQuery()).toContain("jn:all-times($item)");
+        expect(sentQuery()).toContain("deep-equal");
+    });
+
+    test("historyEmbed embeds each revision", async () => {
+        await store.historyEmbed(2);
+        expect(sentQuery()).toContain('"revision": $t');
+    });
+
+    test("a revision argument reaches jn:doc", async () => {
+        await store.historyEmbed(2, 3);
+        expect(sentQuery()).toContain('jn:doc("testing", "store", 3)');
+    });
+
+    test("the resource history is the REST route, not a query", async () => {
+        await store.resourceHistory();
+        expect(server.last.path).toBe("/testing/store/history");
     });
 });

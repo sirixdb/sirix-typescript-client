@@ -1,18 +1,340 @@
-# SirixDB Client Library
+# SirixDB TypeScript client
 
-### This is alpha software
+A typed client for the [SirixDB](https://sirix.io) REST API, for Node 18+ and modern
+browsers. It speaks the 1.0 REST contract: every request it sends and every response
+shape it returns is specified in [`spec/TSC-client.md`](spec/TSC-client.md) against
+the server's `spec/REST-api.md` and `openapi.yaml`, and checked both by contract
+tests and by a suite that runs against a real server.
 
-## Paginated reads
-
-Use `nextTopLevelNodes` and `startNodeKey` with `Resource.read` or
-`Resource.readWithMetadata` for paginated reads. `ReadParams` uses the same
-`startNodeKey` query parameter on the wire. Replace the former
-`lastTopLevelNodeKey` option with `startNodeKey`; no deprecated alias is provided.
-
-```typescript
-await resource.read({nextTopLevelNodes: 10, startNodeKey: 11});
+```bash
+npm install sirixdb
 ```
 
-Use a Sirix server that supports `startNodeKey`. The matching server change
-rejects requests carrying `lastTopLevelNodeKey` with HTTP 400 and an error message
-that names `startNodeKey`.
+## Getting started
+
+```typescript
+import {sirixInit, DBType} from "sirixdb";
+
+const sirix = await sirixInit("http://localhost:9443", {
+    username: "admin",
+    password: "admin",
+});
+
+const db = sirix.database("company", DBType.JSON);
+await db.create();
+
+const resource = db.resource("people");
+await resource.create(JSON.stringify([{name: "Ada"}, {name: "Grace"}]));
+
+console.log(await resource.read());        // [{name: "Ada"}, {name: "Grace"}]
+
+sirix.shutdown();                          // stops the token refresh timer
+```
+
+`sirixInit` authenticates before it resolves, so a failure to log in rejects rather
+than surfacing later on the first read. Call `sirix.shutdown()` when you are done:
+it stops the token refresh the client schedules whenever the server issues a token
+with a lifetime. The timer is unreferenced where the platform allows it, so
+forgetting the call will not hang a program by itself, but a long-running process
+should still make it.
+
+Against a server started with `SIRIX_AUTH_MODE=none` the credentials are still
+required by the `/token` route, and the token it returns has no lifetime; the client
+then arms no refresh timer at all.
+
+## Reading
+
+```typescript
+await resource.read();                                   // the whole resource
+await resource.read({nodeId: 2});                        // one subtree
+await resource.read({revision: 3});                      // at a revision
+await resource.read({revision: new Date("2026-01-09")}); // at a point in time
+await resource.read({revision: [1, 3]});                 // a revision range
+await resource.read({maxLevel: 2, maxChildren: 10});     // a shaped serialization
+```
+
+`read` returns the parsed JSON for a JSON resource and a `Document` for an XML one.
+Three response shapes are distinct, and typed as such:
+
+| Request | Response |
+|---|---|
+| an initial page, or a whole resource | the value itself |
+| a continuation page (`startNodeKey`) | `{"value": […]}` — `RecordPage` |
+| a revision range (`revision: [a, b]`) | `{"sirix": […]}` — `MultiRevisionEnvelope` |
+| a query | `{"rest": […]}` — `QueryResult` |
+
+### Paginated reads
+
+Page with `nextTopLevelNodes` and `startNodeKey`:
+
+```typescript
+const first = await resource.read({nextTopLevelNodes: 10});
+const next = await resource.read({nextTopLevelNodes: 10, startNodeKey: 11});
+```
+
+The cursor parameter is `startNodeKey`. A server at 1.0 rejects the former
+`lastTopLevelNodeKey` with `400` and an error message naming `startNodeKey`; this
+client never sends the old name, and `RETIRED_PAGINATION_PARAM` is exported so you
+can assert that in your own tests.
+
+### Metadata
+
+```typescript
+const node = await resource.readWithMetadata({nodeId: 2});
+node.metadata.nodeKey;          // 2
+node.metadata.type;             // "OBJECT"
+node.metadata.hash;             // "1977654af725e09e" — 16 hex digits, or undefined
+```
+
+`metadata.hash` is a **hexadecimal string**; the `ETag` header carries the same
+number in **decimal**. They are not interchangeable: sending the hex form as a
+precondition is rejected with `400`. A resource created without `hashType=ROLLING`
+stores no hashes, so `metadata.hash` is `undefined` and no `ETag` is issued.
+
+`MetaType.KEY` and `MetaType.KEY_AND_CHILD_COUNT` ask for less:
+
+```typescript
+await resource.readWithMetadata({nodeId: 2, metaType: MetaType.KEY});
+```
+
+A JSON object member arrives as one **fused** node carrying both its name and its
+value — `OBJECT_NAMED_STRING`, `OBJECT_NAMED_NUMBER` and the rest of the
+`OBJECT_NAMED_*` kinds — with `key` set and the value's children directly under
+`value`.
+
+## Writing
+
+```typescript
+await resource.update({nodeId: 2, data: JSON.stringify({name: "Grace"})});
+await resource.update({nodeId: 2, data: "…", insert: Insert.RIGHT});
+await resource.delete({nodeId: 2});
+await resource.delete();                     // the whole resource
+```
+
+An insertion mode is always sent, because the server requires one on a JSON
+resource. JSON supports `asFirstChild`, `asLeftSibling` and `asRightSibling`
+(`Insert`); XML additionally supports `replace` (`XmlInsert`).
+
+Every write takes `commitMessage` and `commitTimestamp`:
+
+```typescript
+await resource.update({nodeId: 2, data: "…", commitMessage: "renamed"});
+```
+
+### Conditional writes
+
+A resource created with `hashType: "ROLLING"` issues a conditional-write token:
+
+```typescript
+const token = await resource.getEtag(2);          // undefined when hashes are off
+if (token !== undefined) {
+    await resource.update({nodeId: 2, data: "…", etag: token});
+}
+```
+
+Treat the token as **opaque**: read it, carry it back unchanged, never parse it. It
+is a decimal integer today — which may be negative — and `REST-204`/`REST-205`
+replace it with an `<incarnation-hex>.<revision>` pair. `supportsPreconditions()`
+tells you whether a resource issues one at all.
+
+### Creating a resource
+
+```typescript
+await resource.create(data);                            // create or replace
+await resource.create(data, {createOnly: true});        // 412 if it exists
+await resource.create(data, {replaceOnly: true});       // 412 if it does not
+await resource.create(data, {hashType: "ROLLING"});     // store node hashes
+```
+
+`createOnly` sends `If-None-Match: *` and `replaceOnly` sends `If-Match: *`; a
+violated precondition rejects with a `ServerError` whose `errorType` is
+`PreconditionFailed`. A creation answers `201` and a replacement `200`; both are
+success.
+
+**`hashType` has no client-side default.** The client sends the parameter only when
+you pass it, so a resource created without it gets the server's default, which stores
+no hashes. Node hashes are what conditional writes are built on, and they also retain
+a record of overwritten content, so whether to switch them on is a decision for the
+caller to make explicitly.
+
+### Creating several resources at once
+
+```typescript
+await db.createResources([
+    {name: "people.json", data: JSON.stringify([{name: "Ada"}])},
+    {name: "orders.json", data: JSON.stringify([])},
+]);
+```
+
+### Uploading with progress, in a browser
+
+`create()` is the ordinary path. In a browser, when you need to show progress for a
+large body, `createBrowser()` does the same `PUT` through `XMLHttpRequest` — the only
+transport that can report upload progress — and takes the same creation parameters:
+
+```typescript
+const status = await resource.createBrowser(body, {
+    createOnly: true,
+    commitMessage: "import",
+    onProgress: (uploaded, total) => {
+        // `total` is 0 when the length is not known.
+        bar.value = total === 0 ? 0 : uploaded / total;
+    },
+});
+// 201 created, 200 replaced; rejects with ServerError on a failing status
+// and SirixClientError on a transport failure or a runtime with no XMLHttpRequest.
+```
+
+## History, diff and revert
+
+```typescript
+const commits = await resource.history();                       // newest first
+await resource.history({revisions: 10});
+await resource.history({startRevision: 3, endRevision: 7});
+
+await resource.diff(1, 4);
+await resource.diff(new Date("2026-01-09"), new Date("2026-02-01"));
+
+await resource.revert({targetRevision: 3});
+await resource.revert({targetRevision: 3, expectedHead: 7, message: "undo"});
+```
+
+`revisionTimestamp` stays a **string**, because the server reports microseconds and a
+`Date` would silently truncate them.
+
+The server's diff route accepts integer revisions only. Given `Date`s, the client
+resolves them through the history to the newest revision at or before each instant,
+and rejects a date no revision precedes rather than sending something the server
+cannot read.
+
+`revert` appends a new revision whose content equals the target; it does not rewrite
+history. Pass `expectedHead` to make it conditional: a stale value rejects with `409`
+and commits nothing.
+
+## Queries
+
+```typescript
+await sirix.query({query: "for $i in (1, 2, 3) return $i"});     // {rest: [1, 2, 3]}
+await sirix.query({query: "…", startResultSeqIndex: 0, endResultSeqIndex: 9});
+await sirix.query({query: "…", plan: true, planStage: "optimized"});
+await resource.query("…");
+```
+
+An empty result is `{"rest": []}` and is a success, not a failure.
+
+## `JsonStore`
+
+`JsonStore` is a document-store API over a JSON resource, generating JSONiq for you:
+
+```typescript
+const store = db.jsonStore("people");
+await store.create();
+
+await store.insertMany([{name: "Ada", age: 36}, {name: "Grace", age: 45}]);
+await store.findAll({age: 45});                     // [{name: "Grace", age: 45}]
+await store.findAll({}, ["name"]);                  // [{name: "Ada"}, …]
+await store.findOne({name: "Ada"});
+await store.updateMany({name: "Ada"}, {age: 37});
+await store.deleteRecords({name: "Ada"});
+```
+
+Values round-trip exactly, including quotes, backslashes, newlines and control
+characters: the store builds JSONiq constructors and escapes them for JSONiq, not for
+JSON. A field *name* containing a backslash or a control character cannot be written
+into a query path, so the operations that address a field by name — `updateByKey`,
+`deleteFieldsByKey`, `deleteField` and projections — reject it with a
+`SirixClientError` instead of corrupting the record. `insertOne`, `insertMany` and
+`updateMany` accept any name.
+
+## XML resources
+
+```typescript
+const db = sirix.database("docs", DBType.XML);
+const resource = db.resource("doc");
+await resource.create("<root><a>1</a></root>");
+
+const doc = await resource.read() as Document;      // parsed with @xmldom/xmldom
+await resource.update({nodeId: 2, data: "<b/>", insert: XmlInsert.REPLACE});
+```
+
+## Errors
+
+Every failing request rejects with a `ServerError`:
+
+```typescript
+import {ServerError, ServerErrorType} from "sirixdb";
+
+try {
+    await resource.read({nodeId: 999999});
+} catch (error) {
+    if (error instanceof ServerError) {
+        error.status;       // 404
+        error.errorType;    // ServerErrorType.NotFound
+        error.message;      // the server's own message
+        error.body;         // the raw response body
+    }
+}
+```
+
+`SirixClientError` marks a request the client refused to send — a contradictory
+option, an unrepresentable field name, a revision range the server cannot express.
+Both extend `Error`, and every method rejects rather than throwing synchronously, so
+one `try`/`catch` around an `await` is enough.
+
+## Observability
+
+```typescript
+await sirix.health();       // {status: "UP"}
+await sirix.metrics();      // Prometheus text
+await sirix.openapi();      // the served OpenAPI document
+```
+
+These three need no token and work before you have one.
+
+## Migrating from 0.3.0
+
+| 0.3.0 | 1.0 | Why |
+|---|---|---|
+| `lastTopLevelNodeKey` | `startNodeKey` | The server retired the old name and answers `400`. |
+| `read({nodeId: 0})` read the whole resource | reads node `0` | Falsy values were dropped from the query string; `0`, `false` and `""` are values. |
+| `withMetaData` sent as `withMetadata` | `withMetaData` | The misspelling meant metadata was never actually requested. |
+| `diff(first, second)` sent dates verbatim | dates resolved to revisions | The server accepts integers only. |
+| `metadata.hash` used as a precondition | the `ETag` value | The hash is hexadecimal, the `ETag` decimal; the hash is rejected with `400`. |
+| `deleteAll()` returned a boolean | returns `void`, rejects on failure | A `false` return was indistinguishable from a successful empty delete. |
+| `Database.getInfo()` typed as an array | `ResourceList` (`{resources: […]}`) | That is what the route returns. |
+| `JsonStore` escaped values as JSON | escapes for JSONiq | Any value with a quote or a backslash was stored corrupted. |
+| multiple updates joined by a newline | one comma-separated sequence | The old form was answered `400 err:XPST0003`. |
+| `fetch-ponyfill` dependency | the platform `fetch` | Node 18 and every current browser provide it. |
+| `@xmldom/xmldom` `0.8.4` | `>= 0.9.12` | The old line carries open high-severity advisories. |
+| no `hashType` default, hashes on | no `hashType` default, hashes off | The server default changed; the client still sends nothing of its own. |
+
+The whole surface is strictly typed, so most of these turn up at compile time.
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm test                 # contract tests, no server needed
+npm run build
+npm run audit:runtime    # runtime dependencies must carry no known advisory
+npm run test:mutation    # mutation testing over src/ (needs Node 20 or newer)
+```
+
+The contract tests run against an in-process server that enforces the REST contract
+and records every request, so a drift in what the client sends fails a test rather
+than quietly changing an assertion.
+
+The live tests need a real server:
+
+```bash
+docker run --rm -e SIRIX_AUTH_MODE=none -p 9443:9443 sirixdb/sirix:latest
+SIRIX_URI=http://127.0.0.1:9443 npm run test:live
+```
+
+Without `SIRIX_URI` they are skipped, and the skip is visible in the report. CI runs
+both suites, the live one against a `sirixdb/sirix` service container.
+
+## License
+
+[Apache-2.0](LICENSE)

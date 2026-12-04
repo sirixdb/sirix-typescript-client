@@ -57,3 +57,6 @@ typings/
 .idea
 
 dist
+reports/
+.stryker-tmp/
+*.tgz

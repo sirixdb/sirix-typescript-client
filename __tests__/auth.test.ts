@@ -1,256 +1,429 @@
-let mockedFetch = jest.fn();
-jest.mock('fetch-ponyfill', () => {
-    return () => ({fetch: mockedFetch})
+import {Sirix, sirixInit} from "../src/sirix";
+import {ServerError, ServerErrorType} from "../src/constants";
+import {refreshDelaySeconds} from "../src/auth";
+import {
+    AUTH_MODE_NONE_TOKEN,
+    ContractServer,
+    KEYCLOAK_TOKEN,
+    startContractServer
+} from "./support/contractServer";
+import {expectServerError} from "./support/fixtures";
+
+/**
+ * TSC-110 — a token response without `expires_in` must not arm a timer.
+ *
+ * The defect these replace: `setTimeout(cb, (expires_in - 10) * 1000)` on an
+ * absent `expires_in` evaluates to `NaN`, which `setTimeout` coerces to `0`;
+ * the callback re-armed itself, so the client hammered `POST /token` without
+ * bound against exactly the mode the server recommends for local
+ * development.
+ */
+describe("refreshDelaySeconds (TSC-110)", () => {
+    test("returns undefined when expires_in is absent", () => {
+        expect(refreshDelaySeconds(AUTH_MODE_NONE_TOKEN)).toBeUndefined();
+    });
+
+    test("returns undefined rather than NaN for a non-numeric expires_in", () => {
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: "300" as never}))
+            .toBeUndefined();
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: NaN}))
+            .toBeUndefined();
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: Infinity}))
+            .toBeUndefined();
+    });
+
+    test("subtracts the refresh lead from a usable lifetime", () => {
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 300})).toBe(290);
+    });
+
+    test("clamps a short lifetime to zero instead of going negative", () => {
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 5})).toBe(0);
+        expect(refreshDelaySeconds({...KEYCLOAK_TOKEN, expires_in: 0})).toBe(0);
+    });
 });
-const Response = jest.requireActual('fetch-ponyfill')().Response;
-mockedFetch = jest.mocked(mockedFetch, true);
 
-import Client from "../src/client";
-import {initClient} from '../src/auth';
-import {token} from "./data";
+describe("token handling (TSC-110)", () => {
+    let server: ContractServer;
+    let sirix: Sirix | undefined;
 
-describe("test authentication", () => {
-    beforeEach(() => {
-        jest.useFakeTimers();
+    afterEach(async () => {
+        sirix?.shutdown();
+        sirix = undefined;
+        await server.stop();
     });
 
-    afterEach(() => {
-        jest.clearAllTimers();
-        jest.useRealTimers();
-        jest.resetAllMocks();
-    });
+    test("an auth.mode=none token authenticates and arms no timer", async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        expect(server.tokenRequests).toHaveLength(1);
 
-    test('test auth with credentials, refresh with access token', async () => {
-        let sentUrl: string;
-        let sentData: string;
-        const m = mockedFetch.mockImplementation(async (requestInfo: RequestInfo,
-                                                        requestInit: RequestInit): Promise<Response> => {
-            sentUrl = requestInfo as string;
-            sentData = requestInit.body as string;
-            return new Response(JSON.stringify(token), {status: 200});
-        });
-        const client = new Client();
-        await client.init(
-            {username: "admin", password: "admin"},
-            "http://localhost:9443");
-        expect("http://localhost:9443/token").toMatch(sentUrl);
-        expect(sentData).toEqual(JSON.stringify({username: "admin", password: "admin", grant_type: "password"}));
-        jest.runOnlyPendingTimers();
-        client.shutdown();
-        expect(m.mock.calls.length).toEqual(2);
-        expect(sentData).toEqual(JSON.stringify({refresh_token: token.refresh_token, grant_type: "refresh_token"}));
-    });
-
-    test('auth with credentials failure', async () => {
-        mockedFetch.mockResolvedValue(Promise.resolve(
-            new Response("invalid credentials", {status: 401})
-        ));
-        const client = new Client();
-        const errorSpy = jest.spyOn(console, 'error');
-        const debugSpy = jest.spyOn(console, 'debug');
-        try {
-            await client.init(
-                {username: "admin", password: "admin"},
-                "http://localhost:9443");
-            // an error should've already been thrown
-            expect(true).toEqual(false);
-        } catch (e) {
-            expect(e.message).toEqual("invalid credentials");
-        }
-        expect(errorSpy).toHaveBeenCalledWith("401, invalid credentials");
-        expect(debugSpy).toHaveBeenCalledWith("failed to retrieve an access token using credentials. aborting");
-    });
-
-    test('auth refresh retry', async () => {
-        mockedFetch.mockResolvedValue(Promise.resolve(new Response(
-            JSON.stringify(token), {status: 200})
-        ));
-        const debugSpy = jest.spyOn(console, 'debug');
-        const client = new Client();
-        await client.init(
-            {username: "admin", password: "admin"},
-            "http://localhost:9443");
-        mockedFetch.mockResolvedValue(Promise.resolve(
-            new Response(JSON.stringify({status: 500}))
-        ));
-        setTimeout(() => {
-            expect(debugSpy).toHaveBeenCalledTimes(4);
-            expect(mockedFetch.mock).toHaveBeenCalledWith({
-                refresh_token: token.refresh_token,
-                grant_type: "refresh_token"
-            });
-        }, 1100);
-    });
-
-    test('adds auth header and baseUrl', async () => {
-        mockedFetch.mockResolvedValue(Promise.resolve(
-            new Response(JSON.stringify(token), {status: 200})
-        ));
-        const auth = await initClient({username: "admin", password: "admin"},
-            "http://localhost:9443");
-        mockedFetch.mockClear();
-        const mockRequest = mockedFetch.mockResolvedValue(Promise.resolve(
-            new Response('{}', {status: 200})
-        ));
-        const res = await auth.request("/", {method: "GET", headers: {"content-type": "application/json"}});
-        expect(await res.json()).toEqual({});
-        expect(mockRequest)
-            .toHaveBeenCalledWith("http://localhost:9443/", {
-                method: "GET",
-                headers: {
-                    authorization: `${token.token_type} ${token.access_token}`,
-                    "content-type": "application/json",
-                }
-            });
-    });
-
-    test('retries refresh 3 times then falls back to credentials', async () => {
-        // Behavioral: when token refresh keeps failing, the system retries
-        // up to 3 times, then re-authenticates with credentials
-        const successResponse = () => new Response(JSON.stringify(token), {status: 200});
-        const failResponse = () => new Response(null, {status: 500});
-
-        mockedFetch
-            .mockImplementationOnce(async () => successResponse())  // init
-            .mockImplementationOnce(async () => failResponse())     // refresh 1
-            .mockImplementationOnce(async () => failResponse())     // refresh 2
-            .mockImplementationOnce(async () => failResponse())     // refresh 3
-            .mockImplementationOnce(async () => successResponse())  // credential fallback
-            .mockImplementation(async () => successResponse());     // safe default
-
-        const debugSpy = jest.spyOn(console, 'debug');
-        const client = new Client();
-        await client.init(
-            {username: "admin", password: "admin"},
-            "http://localhost:9443");
-
-        // fire the refresh timer (token.expires_in=11, so (11-10)*1000=1000ms)
-        jest.advanceTimersByTime(1000);
-
-        // flush async retry loop
-        const realSetTimeout = jest.requireActual<typeof import('timers')>('timers').setTimeout;
-        for (let i = 0; i < 10; i++) {
-            await new Promise(resolve => realSetTimeout(resolve, 0));
-        }
-
-        client.shutdown();
-
-        expect(debugSpy).toHaveBeenCalledWith(
-            "token refresh (attempt 1) failed. retrying");
-        expect(debugSpy).toHaveBeenCalledWith(
-            "token refresh (attempt 2) failed. retrying");
-        expect(debugSpy).toHaveBeenCalledWith(
-            "token refresh (attempt 3) failed. attempting to retrieve access token using credentials");
-    });
-
-    test('catches network errors during refresh and retries', async () => {
-        // Behavioral: when fetch throws (network failure), the error is caught
-        // and the refresh is retried, eventually falling back to credentials
-        const successResponse = () => new Response(JSON.stringify(token), {status: 200});
-
-        mockedFetch
-            .mockImplementationOnce(async () => successResponse())          // init
-            .mockImplementationOnce(async () => { throw new Error("net"); })  // refresh 1
-            .mockImplementationOnce(async () => { throw new Error("net"); })  // refresh 2
-            .mockImplementationOnce(async () => { throw new Error("net"); })  // refresh 3
-            .mockImplementationOnce(async () => successResponse())          // credential fallback
-            .mockImplementation(async () => successResponse());             // safe default
-
-        const errorSpy = jest.spyOn(console, 'error');
-        const debugSpy = jest.spyOn(console, 'debug');
-        const client = new Client();
-        await client.init(
-            {username: "admin", password: "admin"},
-            "http://localhost:9443");
-
-        jest.advanceTimersByTime(1000);
-
-        const realSetTimeout = jest.requireActual<typeof import('timers')>('timers').setTimeout;
-        for (let i = 0; i < 10; i++) {
-            await new Promise(resolve => realSetTimeout(resolve, 0));
-        }
-
-        client.shutdown();
-
-        // network errors are logged via console.error in the catch block
-        expect(errorSpy).toHaveBeenCalledWith(expect.any(Error));
-        expect(debugSpy).toHaveBeenCalledWith(
-            "token refresh (attempt 3) failed. attempting to retrieve access token using credentials");
-    });
-
-    test('successful refresh uses the new token for subsequent requests', async () => {
-        // Behavioral: after a successful refresh, the client uses the new token
-        const refreshedToken = {
-            ...token,
-            access_token: "refreshed-access-token",
-            refresh_token: "refreshed-refresh-token",
-        };
-
-        mockedFetch
-            .mockImplementationOnce(async () => new Response(JSON.stringify(token), {status: 200}))           // init
-            .mockImplementationOnce(async () => new Response(JSON.stringify(refreshedToken), {status: 200}))  // refresh
-            .mockImplementation(async () => new Response(JSON.stringify(refreshedToken), {status: 200}));     // safe default
-
-        const auth = await initClient(
-            {username: "admin", password: "admin"},
-            "http://localhost:9443");
-
-        jest.advanceTimersByTime(1000);
-        const realSetTimeout = jest.requireActual<typeof import('timers')>('timers').setTimeout;
+        // If a timer had been armed with NaN -> 0 it would have fired by now
+        // and posted again; let the event loop turn several times.
         for (let i = 0; i < 5; i++) {
-            await new Promise(resolve => realSetTimeout(resolve, 0));
+            await new Promise(resolve => setImmediate(resolve));
         }
-
-        // now make a request — it should use the refreshed token
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo,
-                                                   requestInit: RequestInit): Promise<Response> => {
-            // @ts-ignore
-            expect(requestInit.headers.authorization).toEqual(
-                `${refreshedToken.token_type} ${refreshedToken.access_token}`);
-            return new Response('{}', {status: 200});
-        });
-
-        const res = await auth.request("/test", {method: "GET"});
-        expect(await res.json()).toEqual({});
-        auth.shutdown();
+        await new Promise(resolve => setTimeout(resolve, 60));
+        expect(server.tokenRequests).toHaveLength(1);
     });
 
-    test('request appends query params to URL', async () => {
-        // Behavioral: verify params are correctly appended to URL
-        mockedFetch.mockResolvedValue(Promise.resolve(
-            new Response(JSON.stringify(token), {status: 200})
-        ));
-        const auth = await initClient({username: "admin", password: "admin"},
-            "http://localhost:9443");
-
-        mockedFetch.mockImplementationOnce(async (requestInfo: RequestInfo): Promise<Response> => {
-            expect(requestInfo).toEqual("http://localhost:9443/db/resource?nodeId=5&revision=2");
-            return new Response('{}', {status: 200});
-        });
-
-        await auth.request("/db/resource", {method: "GET"}, {nodeId: "5", revision: "2"});
-        auth.shutdown();
+    test("an auth.mode=none token is used as the authorization header", async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await sirix.getInfo();
+        expect(server.last.headers.authorization).toBe("Bearer auth-mode-none");
     });
 
-    test('request throws ServerError on non-ok response', async () => {
-        // Behavioral: non-ok responses are translated to ServerError
-        mockedFetch.mockResolvedValue(Promise.resolve(
-            new Response(JSON.stringify(token), {status: 200})
-        ));
-        const auth = await initClient({username: "admin", password: "admin"},
-            "http://localhost:9443");
+    test("a Keycloak token is used as the authorization header", async () => {
+        server = await startContractServer({token: KEYCLOAK_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await sirix.getInfo();
+        expect(server.last.headers.authorization).toBe("Bearer access-1");
+    });
 
-        mockedFetch.mockImplementationOnce(async (): Promise<Response> => {
-            return new Response("resource not found", {status: 404});
+    test("the credentials request carries grant_type=password", async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "pw"});
+        expect(JSON.parse(server.tokenRequests[0].body)).toEqual({
+            username: "admin", password: "pw", grant_type: "password"
         });
+    });
 
+    test("a refused token rejects with the server's status", async () => {
+        server = await startContractServer({tokenStatus: 401});
+        const err = await expectServerError(
+            sirixInit(server.uri, {username: "admin", password: "wrong"}));
+        expect(err.status).toBe(401);
+        expect(err.errorType).toBe(ServerErrorType.Unauthorized);
+    });
+
+    test("shutdown is safe when no timer was ever armed", async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        const client = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        expect(() => {
+            client.shutdown();
+            client.shutdown();
+        }).not.toThrow();
+    });
+
+    test("logout posts the principal and clears the session (TSC-206)", async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await sirix.logout();
+        expect(server.tokenRequests).toHaveLength(1);
+        const logout = server.requests.find(r => r.path === "/logout");
+        expect(logout).toBeDefined();
+        expect(JSON.parse(logout!.body)).toEqual(AUTH_MODE_NONE_TOKEN);
+    });
+
+    test("logout twice does not post twice", async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await sirix.logout();
+        await sirix.logout();
+        expect(server.requests.filter(r => r.path === "/logout")).toHaveLength(1);
+    });
+});
+
+describe("unauthenticated endpoints (TSC-205)", () => {
+    let server: ContractServer;
+    let sirix: Sirix;
+
+    beforeEach(async () => {
+        server = await startContractServer({token: AUTH_MODE_NONE_TOKEN});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        server.reset();
+    });
+
+    afterEach(async () => {
+        sirix.shutdown();
+        await server.stop();
+    });
+
+    test("health carries no authorization header", async () => {
+        await expect(sirix.health()).resolves.toEqual({status: "UP"});
+        expect(server.last.path).toBe("/health");
+        expect(server.last.headers.authorization).toBeUndefined();
+    });
+
+    test("metrics carries no authorization header and returns text", async () => {
+        await expect(sirix.metrics()).resolves.toContain("http_requests_total");
+        expect(server.last.headers.authorization).toBeUndefined();
+    });
+
+    test("openapi carries no authorization header and returns the schema", async () => {
+        await expect(sirix.openapi()).resolves.toContain("openapi:");
+        expect(server.last.headers.authorization).toBeUndefined();
+    });
+});
+
+describe("ServerError shape (TSC-111)", () => {
+    test("is a real Error so it survives a rejection", () => {
+        const err = new ServerError(404, JSON.stringify({statusCode: 404, message: "gone"}));
+        expect(err).toBeInstanceOf(Error);
+        expect(err).toBeInstanceOf(ServerError);
+        expect(err.stack).toBeDefined();
+        expect(err.name).toBe("ServerError");
+    });
+
+    test("uses the message of the documented error envelope", () => {
+        const err = new ServerError(400, JSON.stringify({statusCode: 400, message: "nodeId must be a long: 'x'"}));
+        expect(err.message).toBe("nodeId must be a long: 'x'");
+    });
+
+    test("falls back to the raw body when it is not the envelope", () => {
+        expect(new ServerError(500, "boom").message).toBe("boom");
+    });
+
+    test("reports an empty body without crashing", () => {
+        expect(new ServerError(404, "").message).toBe("(no response body)");
+    });
+
+    test("keeps the unparsed body available", () => {
+        const body = JSON.stringify({statusCode: 410, message: "pruned"});
+        expect(new ServerError(410, body).body).toBe(body);
+    });
+});
+
+describe("token refresh (TSC-110)", () => {
+    let server: ContractServer;
+    let sirix: Sirix | undefined;
+
+    afterEach(async () => {
+        sirix?.shutdown();
+        sirix = undefined;
+        await server.stop();
+    });
+
+    /** Wait until `predicate` holds, or fail after `timeoutMs`. */
+    async function until(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+        const deadline = Date.now() + timeoutMs;
+        while (!predicate()) {
+            if (Date.now() > deadline) {
+                throw new Error("condition did not hold in time");
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    }
+
+    /**
+     * Wait until a request carries `expected` as its authorization header.
+     *
+     * A token response is applied after the request that fetched it is
+     * recorded, so asserting right after the request count would race.
+     */
+    async function untilAuthorization(client: Sirix, expected: string): Promise<void> {
+        let seen: string | undefined;
+        const deadline = Date.now() + 3000;
+        while (seen !== expected) {
+            await client.getInfo();
+            seen = server.last.headers.authorization;
+            if (seen === expected) {
+                return;
+            }
+            if (Date.now() > deadline) {
+                throw new Error(`authorization stayed ${seen}, expected ${expected}`);
+            }
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+    }
+
+    test("a short-lived token is refreshed with its refresh_token", async () => {
+        server = await startContractServer({
+            tokenSequence: [
+                {body: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "refresh-1"}},
+                {body: {...KEYCLOAK_TOKEN, access_token: "access-2", expires_in: 300}},
+            ],
+        });
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        // expires_in 10 minus the 10-second lead clamps the delay to 0, so the
+        // refresh fires on the next timer tick.
+        await until(() => server.tokenRequests.length >= 2);
+        expect(JSON.parse(server.tokenRequests[1].body)).toEqual({
+            refresh_token: "refresh-1", grant_type: "refresh_token"
+        });
+        // The refresh response is applied asynchronously, so poll the header
+        // rather than racing the request count.
+        await untilAuthorization(sirix, "Bearer access-2");
+    });
+
+    test("a refused refresh falls back to credentials", async () => {
+        server = await startContractServer({
+            tokenSequence: [
+                {body: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "refresh-1"}},
+                {status: 401},
+                {status: 401},
+                {status: 401},
+                {body: {...KEYCLOAK_TOKEN, access_token: "access-fresh", expires_in: 300}},
+            ],
+        });
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await until(() => server.tokenRequests.length >= 5);
+        // Three refresh attempts, then the credentials request.
+        const last = JSON.parse(server.tokenRequests[4].body);
+        expect(last).toEqual({username: "admin", password: "admin", grant_type: "password"});
+        await untilAuthorization(sirix, "Bearer access-fresh");
+    });
+
+    test("a token with a lifetime but no refresh_token re-authenticates", async () => {
+        server = await startContractServer({
+            tokenSequence: [
+                {body: {access_token: "a1", token_type: "Bearer", expires_in: 10}},
+                {body: {access_token: "a2", token_type: "Bearer", expires_in: 300}},
+            ],
+        });
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await until(() => server.tokenRequests.length >= 2);
+        // With nothing to refresh against, the client must not post a
+        // refresh_token request; it re-authenticates instead.
+        expect(JSON.parse(server.tokenRequests[1].body)).toEqual({
+            username: "admin", password: "admin", grant_type: "password"
+        });
+    });
+
+    test("shutdown stops a scheduled refresh", async () => {
+        // `expires_in` 10 minus the 10-second lead clamps the delay to 0, so
+        // without the clear the refresh fires on the next timer tick; a
+        // longer lifetime would let this pass whether the timer was cleared
+        // or not.
+        server = await startContractServer({
+            token: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r"},
+        });
+        const client = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        client.shutdown();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(server.tokenRequests).toHaveLength(1);
+    });
+
+    /**
+     * `shutdown` must stick. Clearing only the pending timer is not enough:
+     * a refresh already in flight calls back into the scheduler when its
+     * response arrives, and would arm a new timer after the caller asked the
+     * client to stop — keeping a Node process alive indefinitely.
+     */
+    test("a refresh in flight when shutdown lands arms no new timer", async () => {
+        server = await startContractServer({
+            tokenSequence: [
+                {body: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r1"}},
+                {body: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r2"}},
+            ],
+            token: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r3"},
+        });
+        const client = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        // The first refresh is armed with a zero delay, so it is in flight as
+        // soon as the loop turns. Shut down while it is.
+        await until(() => server.tokenRequests.length >= 2);
+        client.shutdown();
+        // A request already on the wire when shutdown lands may still be
+        // recorded, so let things settle and then assert that the count has
+        // stopped growing. Without the fix the loop keeps refreshing and the
+        // second window shows more requests than the first.
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const settled = server.tokenRequests.length;
+        await new Promise(resolve => setTimeout(resolve, 300));
+        expect(server.tokenRequests.length).toBe(settled);
+    });
+
+    test("shutdown disarms a timer that has not fired yet", async () => {
+        // The tests above arm a zero-delay refresh, which has usually fired
+        // before shutdown lands; they therefore prove the `stopped` flag but
+        // not the clear. Here the refresh is a second away, so the timer is
+        // still pending when shutdown lands and only clearing it keeps the
+        // refresh from happening.
+        server = await startContractServer({
+            token: {...KEYCLOAK_TOKEN, expires_in: 11, refresh_token: "r"},
+        });
+        const client = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        expect(server.tokenRequests).toHaveLength(1);
+        client.shutdown();
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        expect(server.tokenRequests).toHaveLength(1);
+    }, 10000);
+
+    test("a second shutdown is harmless", async () => {
+        server = await startContractServer({
+            token: {...KEYCLOAK_TOKEN, expires_in: 10, refresh_token: "r"},
+        });
+        const client = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        client.shutdown();
+        client.shutdown();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(server.tokenRequests).toHaveLength(1);
+    });
+});
+
+describe("a refresh that goes wrong", () => {
+    /**
+     * A token with a lifetime, so a refresh is scheduled at all. The delay is
+     * `expires_in - 10`, so 11 seconds leaves one second.
+     */
+    const SHORT_LIVED = {
+        access_token: "access-1",
+        refresh_token: "refresh-1",
+        token_type: "Bearer",
+        expires_in: 11,
+    };
+
+    test("a dropped connection falls back to the credentials", async () => {
+        // The refresh request never gets an answer. The client must not sit
+        // there with an expiring token: it re-authenticates.
+        const server = await startContractServer({
+            tokenSequence: [
+                {body: SHORT_LIVED},          // the initial login
+                {drop: true},                 // refresh 1
+                {drop: true},                 // refresh 2
+                {drop: true},                 // refresh 3
+                {body: {...SHORT_LIVED, access_token: "access-after-credentials"}},
+            ],
+        });
+        const sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
         try {
-            await auth.request("/missing", {method: "GET"});
-            expect(true).toBe(false);
-        } catch (e) {
-            expect(e.status).toBe(404);
-            expect(e.message).toBe("resource not found");
+            // Wait for the fourth token request: three failed refreshes and
+            // then the credentials request.
+            const start = Date.now();
+            while (server.tokenRequests.length < 5 && Date.now() - start < 8000) {
+                await new Promise(r => setTimeout(r, 50));
+            }
+            expect(server.tokenRequests.length).toBeGreaterThanOrEqual(5);
+            const grants = server.tokenRequests.map(
+                r => JSON.parse(r.body).grant_type);
+            expect(grants.slice(1, 4)).toEqual([
+                "refresh_token", "refresh_token", "refresh_token",
+            ]);
+            // The last one presents the credentials, not a refresh token.
+            expect(grants[4]).toBe("password");
+            expect(JSON.parse(server.tokenRequests[4].body).username).toBe("admin");
+        } finally {
+            sirix.shutdown();
+            await server.stop();
         }
-        auth.shutdown();
-    });
+    }, 20000);
+
+    test("a shutdown during a refresh stops there, with no credentials request",
+        async () => {
+            // The refresh is held open; `shutdown()` lands while it is in
+            // flight. The client must not fall through to a credentials
+            // request for a session the caller has closed.
+            const server = await startContractServer({
+                tokenSequence: [
+                    {body: SHORT_LIVED},
+                    {delayMs: 400, status: 401},
+                ],
+            });
+            const sirix = await sirixInit(server.uri, {
+                username: "admin", password: "admin",
+            });
+            try {
+                const start = Date.now();
+                while (server.tokenRequests.length < 2 && Date.now() - start < 5000) {
+                    await new Promise(r => setTimeout(r, 20));
+                }
+                expect(server.tokenRequests.length).toBe(2);
+                // The answer has not arrived yet: shut down mid-flight.
+                sirix.shutdown();
+                await new Promise(r => setTimeout(r, 1200));
+                expect(server.tokenRequests.length).toBe(2);
+            } finally {
+                await server.stop();
+            }
+        }, 20000);
 });

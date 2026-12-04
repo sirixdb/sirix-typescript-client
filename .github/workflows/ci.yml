@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  contract:
+    name: Build and contract tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18', '20', '22']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      # Runtime dependencies must carry no known advisory. Development
+      # dependencies are audited separately below, where a finding does not
+      # affect anyone installing the package.
+      - run: npm run audit:runtime
+
+  live:
+    name: Live tests against a SirixDB server
+    runs-on: ubuntu-latest
+    services:
+      sirix:
+        image: sirixdb/sirix:latest
+        ports:
+          - 9443:9443
+        env:
+          SIRIX_AUTH_MODE: none
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Wait for the server to answer
+        run: |
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:9443/health > /dev/null; then
+              echo "server answered /health after $((i * 2))s"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "the server did not answer /health within 180s" >&2
+          docker ps -a
+          exit 1
+      - run: npm run test:live
+        env:
+          SIRIX_URI: http://127.0.0.1:9443
+
+  mutation:
+    name: Mutation testing
+    runs-on: ubuntu-latest
+    # Stryker runs the suite once per mutant; this is the long job.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # The committed concurrency is deliberately low, so that running this on
+      # a workstation does not take the machine over. A runner is dedicated to
+      # the job, so it uses what the runner has.
+      - run: npm run test:mutation -- --concurrency 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-report
+          path: reports/mutation
+          if-no-files-found: ignore
+
+  audit-dev:
+    name: Audit development dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # The runtime tree is already gated above. Development dependencies are
+      # gated at high and above: the tree currently carries 23 moderate
+      # findings, all transitive through the current jest and Stryker
+      # releases, with no fix available that does not downgrade them.
+      - run: npm audit --audit-level=high
