@@ -184,6 +184,29 @@ const status = await resource.createBrowser(body, {
 // and SirixClientError on a transport failure or a runtime with no XMLHttpRequest.
 ```
 
+Current server CORS headers do not allow `If-Match` or `If-None-Match` and do not
+expose `ETag` to browser JavaScript. Browser conditional writes (including
+`createOnly`/`replaceOnly`) and `getEtag()` therefore need a same-origin deployment
+or proxy until the server fix lands. Ordinary cross-origin uploads and progress
+reporting work; `getEtag()` across origins can return `undefined` even when hashes
+are stored.
+
+### Server follow-ups
+
+The server task `sirix-rest-sdk-interop-defects` tracks three reproduced limitations:
+
+- Auth-none logout rejects the server-issued principal with `400 Invalid logout payload.`
+- XML subtree replacement returns `500 Internal server error` without committing
+  (server log: `Must commit/rollback transaction first!`). XML creation, reads,
+  selection and deletion remain covered normally.
+- CORS omits the conditional request headers and ETag exposure described above.
+
+The SDK retains the REST contract and propagates errors. The focused live checks
+in `__tests__/live/interop.live.test.ts` assert these exact expected failures,
+including raw replay and unchanged XML state. Unexpected success, a changed error,
+or repaired CORS support fails the checks and requires reviewing the tracked task;
+the remaining behavior is tested normally.
+
 ## History, diff and revert
 
 ```typescript
