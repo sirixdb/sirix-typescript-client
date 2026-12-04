@@ -38,6 +38,40 @@ describeLive("live JsonStore (TSC-112, TSC-113, TSC-114)", () => {
         return store;
     }
 
+    test.each(["insertOne", "insertMany"] as const)("%s preserves the JSON value of Dates, toJSON and sparse slots", async method => {
+        const store = await freshStore(`json_semantics_${method}`);
+        const input = {
+            createdAt: new Date("2026-01-01T00:00:00Z"),
+            custom: {toJSON(key: string) { return key; }},
+            omitted: undefined,
+            items: [, undefined],
+        };
+        if (method === "insertOne") {
+            await store.insertOne(input);
+        } else {
+            await store.insertMany([input]);
+        }
+        await expect(store.findAll({})).resolves.toEqual([{
+            createdAt: "2026-01-01T00:00:00.000Z", custom: "custom", items: [null, null],
+        }]);
+        await expect(store.findOne({createdAt: new Date("2026-01-01T00:00:00Z")})).resolves.toMatchObject({custom: "custom"});
+    });
+
+    test("updates and delete criteria use the same JSON value semantics", async () => {
+        const store = await freshStore("json_semantics_updates");
+        await store.insertOne({createdAt: "2026-01-01T00:00:00.000Z", value: "initial"});
+        await store.updateByKey(2, {value: {toJSON: () => "byKey"}, items: Array(1), omitted: undefined}, true);
+        await expect(store.findAll({})).resolves.toEqual([{
+            createdAt: "2026-01-01T00:00:00.000Z", value: "byKey", items: [null],
+        }]);
+        await store.updateMany({createdAt: new Date("2026-01-01T00:00:00Z")}, {value: {toJSON: () => "many"}});
+        await expect(store.findAll({value: "many"})).resolves.toHaveLength(1);
+        await store.deleteField({createdAt: new Date("2026-01-01T00:00:00Z")}, ["items"]);
+        await expect(store.findAll({})).resolves.toEqual([{createdAt: "2026-01-01T00:00:00.000Z", value: "many"}]);
+        await store.deleteRecords({createdAt: new Date("2026-01-01T00:00:00Z")});
+        await expect(store.findAll({})).resolves.toEqual([]);
+    });
+
     test("an apostrophe in a value round-trips", async () => {
         const store = await freshStore("quote");
         await store.insertOne({note: "it's fine"});

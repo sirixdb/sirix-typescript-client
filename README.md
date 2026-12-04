@@ -240,11 +240,18 @@ await store.updateMany({name: "Ada"}, {age: 37});
 await store.deleteRecords({name: "Ada"});
 ```
 
+Data values follow native JSON serialization before query rendering. Dates become
+ISO strings and custom `toJSON` methods are honored. Undefined object properties
+are omitted; sparse or undefined array slots become null, preserving array length.
+Functions and symbols in objects are omitted, and nonfinite numbers become null.
+The same rules apply to inserts, finder criteria, updates, and delete criteria.
+Inputs JSON cannot serialize reject before a request is sent.
+
 Supported values round-trip exactly, including quotes, backslashes, tabs, newlines
 and carriage returns. The store builds JSONiq constructors and escapes them for
 JSONiq. XML-invalid code points — U+0000–0008, U+000B–000C, U+000E–001F,
 unpaired surrogates, U+FFFE and U+FFFF — are rejected with `SirixClientError` in
-keys and values before a request is sent. A field name containing a backslash,
+serialized keys and values before a request is sent. A field name containing a backslash,
 carriage return or DEL cannot be written into a query path, so `updateByKey`,
 `deleteFieldsByKey`, `deleteField` and projections reject it as well. `insertOne`,
 `insertMany` and `updateMany` accept those XML-valid names through computed keys.

@@ -1,4 +1,6 @@
-import {readFileSync} from "node:fs";
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {spawnSync} from "node:child_process";
+import {join} from "node:path";
 import {runInNewContext} from "node:vm";
 
 interface Step {name?: string, if?: string, run?: string}
@@ -21,9 +23,32 @@ function evaluate(value: string | number | undefined, event: string): unknown {
 describe("release and mutation workflow policy (TSC-304, TSC-305)", () => {
     test("only published releases can trigger publishing", () => {
         expect(publish.on).toEqual({release: {types: ["published"]}});
-        const tagCheck = publish.jobs.publish.steps.find(step => step.name === "Check that package.json matches the release tag");
-        expect(tagCheck).toBeDefined();
-        expect(tagCheck!.if).toBeUndefined();
+    });
+
+    test.each([
+        ["v1.2.3", "1.2.3", 0],
+        ["1.2.3", "1.2.3", 0],
+        ["v1.2.3-beta.1", "1.2.3-beta.1", 0],
+        ["v1.2.4", "1.2.3", 1],
+        ["v1.2.3", "1.2.3-beta.1", 1],
+        ["", "1.2.3", 1],
+    ])("release guard checks tag %s against version %s", (tag, version, status) => {
+        const guard = publish.jobs.publish.steps.find(step => step.name === "Check that package.json matches the release tag")!;
+        expect(evaluate(guard.if, "release")).toBe(true);
+        const directory = mkdtempSync(join(process.cwd(), ".release-guard-"));
+        try {
+            writeFileSync(join(directory, "package.json"), JSON.stringify({version}));
+            const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", guard.run!], {
+                cwd: directory,
+                env: {...process.env, GITHUB_REF_NAME: tag as string},
+                encoding: "utf8",
+                timeout: 5000,
+            });
+            expect(result.error).toBeUndefined();
+            expect(result.status).toBe(status);
+        } finally {
+            rmSync(directory, {recursive: true, force: true});
+        }
     });
 
     test("full mutation runs have scheduled and manual non-publishing entry points", () => {

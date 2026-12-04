@@ -114,40 +114,39 @@ function jsoniqName(value: string): string {
     return literal(value);
 }
 
-/** Render a JavaScript value as a JSONiq expression. */
-function stringify(v: any): string {
-    if (v === null || v === undefined) {
+type JsonValue = null | boolean | number | string | JsonValue[] | {[key: string]: JsonValue};
+
+function normalize(value: unknown): JsonValue {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) {
+        throw new SirixClientError("The value has no JSON representation.");
+    }
+    return JSON.parse(serialized) as JsonValue;
+}
+
+function stringify(value: unknown): string {
+    return render(normalize(value));
+}
+
+function render(value: JsonValue): string {
+    if (value === null) {
         return "jn:null()";
     }
-    if (v === true) {
-        return "true()";
+    if (typeof value === "boolean") {
+        return value ? "true()" : "false()";
     }
-    if (v === false) {
-        return "false()";
+    if (typeof value === "string") {
+        return jsoniqString(value);
     }
-    if (typeof v === "string") {
-        return jsoniqString(v);
+    if (typeof value === "number") {
+        return `${value}`;
     }
-    if (typeof v === "number") {
-        if (!Number.isFinite(v)) {
-            throw new SirixClientError(
-                `${v} has no JSON representation and cannot be stored.`
-            );
-        }
-        return `${v}`;
+    if (Array.isArray(value)) {
+        return `[${value.map(render).join(", ")}]`;
     }
-    if (Array.isArray(v)) {
-        return `[${v.map(item => stringify(item)).join(", ")}]`;
-    }
-    if (typeof v === "object") {
-        const pairs = Object.entries(v)
-            .map(([k, val]) => `${jsoniqString(k)}: ${stringify(val)}`)
-            .join(", ");
-        return `{${pairs}}`;
-    }
-    throw new SirixClientError(
-        `values of type ${typeof v} cannot be stored in a JSON resource.`
-    );
+    return `{${Object.entries(value)
+        .map(([key, item]) => `${jsoniqString(key)}: ${render(item)}`)
+        .join(", ")}}`;
 }
 
 /** `$expr."name"`, with the member name escaped. */
@@ -255,11 +254,12 @@ export default class JsonStore {
             ? `{${projection.map(f => `${jsoniqString(f)}: ${member("$i", f)}`).join(", ")}}`
             : "$i";
 
-        const queryStr = Object.keys(queryDict).length === 0
+        const criteria = normalize(queryDict);
+        const queryStr = Object.keys(criteria as object).length === 0
             ? `for $i in ${docRef} return ${returnClause}`
             : QUERY_FUNCTION +
             `for $i in ${docRef} ` +
-            `where local:q($i, ${stringify(queryDict)}) ` +
+            `where local:q($i, ${render(criteria)}) ` +
             `return ${returnClause}`;
 
         const data = await this._query(queryStr, undefined, {
@@ -307,13 +307,14 @@ export default class JsonStore {
         upsert: boolean = false
     ): Promise<QueryResult> {
         const item = this._selectItem(nodeKey);
-        const statements = sequence(Object.entries(updateDict).map(([key, val]) => {
+        const fields = normalize(updateDict) as {[key: string]: JsonValue};
+        const statements = sequence(Object.entries(fields).map(([key, val]) => {
             if (upsert) {
                 return `if (empty(${member(item, key)})) ` +
-                    `then insert json {${jsoniqString(key)}: ${stringify(val)}} into ${item} ` +
-                    `else replace json value of ${member(item, key)} with ${stringify(val)}`;
+                    `then insert json {${jsoniqString(key)}: ${render(val)}} into ${item} ` +
+                    `else replace json value of ${member(item, key)} with ${render(val)}`;
             }
-            return `replace json value of ${member(item, key)} with ${stringify(val)}`;
+            return `replace json value of ${member(item, key)} with ${render(val)}`;
         }));
         return this._query(statements);
     }

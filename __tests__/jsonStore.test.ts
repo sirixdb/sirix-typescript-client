@@ -219,16 +219,24 @@ describe("value rendering (TSC-112)", () => {
         expect(sentQuery()).toContain('"a": [1, {"b": "x"}]');
     });
 
-    test("a non-finite number is refused rather than emitted as NaN", async () => {
-        await expect(store.insertOne({a: Number.NaN}))
-            .rejects.toBeInstanceOf(SirixClientError);
-        await expect(store.findAll({a: Number.POSITIVE_INFINITY}))
-            .rejects.toBeInstanceOf(SirixClientError);
+    test("non-finite numbers follow JSON serialization as null", async () => {
+        await store.insertOne({a: Number.NaN, b: Number.POSITIVE_INFINITY});
+        expect(sentQuery()).toBe('append json {"a": jn:null(), "b": jn:null()} into jn:doc("testing", "store")');
     });
 
-    test("a function value is refused rather than silently stringified", async () => {
-        await expect(store.findAll({a: (() => 1) as never}))
-            .rejects.toBeInstanceOf(SirixClientError);
+    test("function and symbol properties are omitted according to JSON serialization", async () => {
+        await store.insertOne({a: () => 1, b: Symbol("ignored"), c: 1});
+        expect(sentQuery()).toBe('append json {"c": 1} into jn:doc("testing", "store")');
+    });
+
+    test("a top-level value with no JSON representation rejects before HTTP", async () => {
+        await expect(store.insertOne(undefined as never)).rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
+    });
+
+    test("unsupported characters returned by toJSON still reject before HTTP", async () => {
+        await expect(store.insertOne({value: {toJSON: () => "a\u0000b"}})).rejects.toBeInstanceOf(SirixClientError);
+        expect(server.requests).toHaveLength(0);
     });
 });
 

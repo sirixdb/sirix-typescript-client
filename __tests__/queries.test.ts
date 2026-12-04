@@ -54,6 +54,61 @@ afterEach(async () => {
     await server.stop();
 });
 
+describe("JSON.stringify value contract before JSONiq rendering (TSC-112)", () => {
+    const value = () => ({
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        custom: {toJSON(key: string) { return key; }},
+        missing: undefined,
+        items: [, undefined],
+    });
+    const constructor = '{"createdAt": "2026-01-01T00:00:00.000Z", "custom": "custom", "items": [jn:null(), jn:null()]}';
+
+    test.each([
+        ["insertOne", () => store.insertOne(value()), `append json ${constructor} into ${DOC}`],
+        ["insertMany", () => store.insertMany([value(), value()]),
+            `append json ${constructor} into ${DOC}, append json ${constructor} into ${DOC}`],
+        ["findAll", () => store.findAll(value()), `${MATCHER}for $i in ${DOC} where local:q($i, ${constructor}) return $i`],
+        ["findOne", () => store.findOne(value()), `${MATCHER}for $i in ${DOC} where local:q($i, ${constructor}) return $i`],
+        ["updateMany criteria", () => store.updateMany(value(), {ok: true}),
+            `${MATCHER}${UPDATE}for $i in ${DOC} where local:q($i, ${constructor}) return local:update-fields($i, {"ok": true()})`],
+        ["updateMany values", () => store.updateMany({}, value()),
+            `${MATCHER}${UPDATE}for $i in ${DOC} where local:q($i, {}) return local:update-fields($i, ${constructor})`],
+        ["updateMany upsert", () => store.updateMany({}, value(), true),
+            `${MATCHER}${UPSERT}for $i in ${DOC} where local:q($i, {}) return local:upsert-fields($i, ${constructor})`],
+        ["deleteField", () => store.deleteField(value(), ["field"]),
+            `${MATCHER}for $i in ${DOC} where local:q($i, ${constructor}) return (delete json $i."field")`],
+        ["deleteRecords", () => store.deleteRecords(value()),
+            `${MATCHER}for $i in ${DOC} where local:q($i, ${constructor}) return delete json $i`],
+    ] as const)("%s preserves Date, toJSON, omitted properties and sparse slots", async (_name, execute, expected) => {
+        await execute();
+        expect(sentQuery()).toBe(expected);
+    });
+
+    test.each([false, true])("updateByKey normalizes fields once before rendering (upsert=%s)", async upsert => {
+        const toJSON = jest.fn((key: string) => key);
+        await store.updateByKey(2, {custom: {toJSON}, omitted: undefined, items: Array(1)}, upsert);
+        const expected = upsert
+            ? `if (empty(${ITEM}."custom")) then insert json {"custom": "custom"} into ${ITEM} else replace json value of ${ITEM}."custom" with "custom", ` +
+              `if (empty(${ITEM}."items")) then insert json {"items": [jn:null()]} into ${ITEM} else replace json value of ${ITEM}."items" with [jn:null()]`
+            : `replace json value of ${ITEM}."custom" with "custom", replace json value of ${ITEM}."items" with [jn:null()]`;
+        expect(sentQuery()).toBe(expected);
+        expect(toJSON.mock.calls).toEqual([["custom"]]);
+    });
+
+    test("root toJSON receives the empty key once", async () => {
+        const toJSON = jest.fn(() => ({value: 1}));
+        await store.insertOne({toJSON});
+        expect(sentQuery()).toBe(`append json {"value": 1} into ${DOC}`);
+        expect(toJSON.mock.calls).toEqual([[""]]);
+    });
+
+    test("finder criteria use the serialized root even when it has no enumerable keys", async () => {
+        const criteria = Object.defineProperty({}, "toJSON", {value: () => ({value: 1})});
+        await store.findAll(criteria);
+        expect(sentQuery()).toBe(`${MATCHER}for $i in ${DOC} where local:q($i, {"value": 1}) return $i`);
+    });
+});
+
 describe("generated queries (TSC-114)", () => {
     test("insertOne", async () => {
         await store.insertOne({a: 1});
@@ -268,9 +323,9 @@ describe("query results (TSC-114)", () => {
         await expect(store.deleteFieldsByKey(2, ["a"])).resolves.toEqual({rest: []});
     });
 
-    test("an explicit undefined value is stored as null, like an explicit null", async () => {
+    test("undefined object properties are omitted while explicit null remains", async () => {
         await store.insertOne({a: undefined, b: null});
         expect(sentQuery()).toBe(
-            `append json {"a": jn:null(), "b": jn:null()} into ${DOC}`);
+            `append json {"b": jn:null()} into ${DOC}`);
     });
 });

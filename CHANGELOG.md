@@ -37,6 +37,11 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 
 ### Fixed
 
+- `JsonStore` preserves JSON serialization when constructing queries: Dates and
+  custom `toJSON` values retain their representation, undefined properties are
+  omitted, and sparse or undefined array slots remain null slots. The same value
+  rules apply to reads, updates and delete criteria.
+
 - Falsy parameter values were dropped from the query string, so `read({nodeId: 0})`
   read the whole resource and `prettyPrint: false` was silently omitted. `0`, `false`
   and `""` are values and are now sent; only `undefined` and `null` are left out.

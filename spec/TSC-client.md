@@ -305,8 +305,17 @@ most tooling. Lesson: anything thrown across a library boundary must extend `Err
 
 Every supported value the `JsonStore` writes or matches on MUST reach the server
 as the value the caller gave, and MUST come back from a read unchanged. The store
-MUST build values as JSONiq object and array constructors and MUST NOT route them through
-`jn:parse`. Inside a JSONiq string literal the only escape is **doubling the
+MUST first normalize data using the native `JSON.stringify` / `JSON.parse` value
+contract, then render the result as JSONiq object and array constructors. It MUST
+NOT route values through the server's `jn:parse`. Dates serialize to their ISO
+strings, `toJSON(key)` is honored once per value with its actual property key,
+undefined/function/symbol object properties are omitted, and sparse or undefined
+array slots become null without changing array length. Nonfinite numbers become
+null. A root value with no JSON representation and inputs JSON cannot serialize
+MUST reject before HTTP. Inserts, finder criteria, update fields and criteria,
+and delete criteria MUST use this same interpretation.
+
+Inside a JSONiq string literal the only escape is **doubling the
 delimiter** (`""` is one `"`); a character that no literal can carry MUST be spliced
 in as `codepoints-to-string(n)` and the pieces joined with `concat`, provided
 that the code point is representable by the engine. Under
@@ -314,6 +323,13 @@ that the code point is representable by the engine. Under
 U+FFFF MUST reject with `SirixClientError` before HTTP. This rule applies to
 inserted keys and values, finder criteria and projections, update keys and values,
 delete criteria and fields, and database/resource identifiers in generated queries.
+
+The constructor rewrite originally traversed host objects directly, turning a Date
+into `{}`, dropping sparse slots, and retaining undefined properties as null.
+Escaping and value interpretation are separate obligations: preserve the existing
+JSON value first, then render that value in the server's language. Executable
+regressions in `__tests__/queries.test.ts` use worked JSON values as their oracle;
+`__tests__/live/jsonStore.live.test.ts` verifies the resulting stored data.
 
 The characters no literal can carry, each measured against a 1.0 server:
 
@@ -392,9 +408,9 @@ at the right document and revision:
   empty sequence; `sdb:hash` requires exactly one item and the server answers
   `400 err:XPTY0004: Invalid empty typed sequence (expected One)`, so the hash form
   failed for every resource, hashed or not, while `deep-equal($t, ())` is false.
-- A value with no JSON representation — a non-finite number, a function — MUST be
-  refused with `SirixClientError` rather than sent as `NaN` or silently turned into
-  `null`.
+- Data values MUST follow the JSON normalization contract in `TSC-112`, including
+  omission of undefined object properties and null array slots. Unserializable
+  inputs MUST reject before sending a query.
 
 ---
 
@@ -485,7 +501,7 @@ authorization, server, and connection failures MUST reject.
 | TSC-301 | The runtime MUST use the platform `fetch`. `fetch-ponyfill` MUST be removed; `engines.node` MUST state the floor that provides `fetch` (`>=18`). | MUST |
 | TSC-302 | No runtime dependency may carry a known high-severity advisory. `@xmldom/xmldom` MUST be at or above `0.9.12`, the first release with no open high-severity advisory on either the `0.8.x` or the `0.9.x` line, and the stale `@types/xmldom` duplicate MUST be removed (`0.9.x` ships its own typings). `npm audit --omit=dev` MUST report no high or critical finding. | MUST |
 | TSC-303 | CI MUST run on `pull_request` as well as `push`, MUST build, type-check and test, and MUST run on supported Node versions. The dead `.travis.yml` MUST be removed. | MUST |
-| TSC-304 | Publishing MUST be triggered by a release tag, never by a push to the default branch, so that merging a change cannot publish a package by itself. | MUST |
+| TSC-304 | Publishing MUST be triggered by a release tag, never by a push to the default branch. The tag/version guard MUST exit successfully for matching package versions and fail for mismatches before publishing; `__tests__/workflows.test.ts` executes the guard in isolated fixtures without publishing. | MUST |
 | TSC-305 | Pull requests MUST mutate changed TypeScript source files within 20 minutes; scheduled/manual CI MUST run all configured mutants within 60 minutes. Surviving mutants MUST be killed or justified in writing. | MUST |
 | TSC-306 | `README.md` MUST document the full 1.0 surface and the breaking changes from `0.3.0`; `CHANGELOG.md` MUST list them. | MUST |
 
