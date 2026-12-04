@@ -54,13 +54,13 @@ await resource.read({maxLevel: 2, maxChildren: 10});     // a shaped serializati
 ```
 
 `read` returns the parsed JSON for a JSON resource and a `Document` for an XML one.
-Three response shapes are distinct, and typed as such:
+JSON reads and queries have distinct response shapes:
 
 | Request | Response |
 |---|---|
 | an initial page, or a whole resource | the value itself |
 | a continuation page (`startNodeKey`) | `{"value": […]}` — `RecordPage` |
-| a revision range (`revision: [a, b]`) | `{"sirix": […]}` — `MultiRevisionEnvelope` |
+| a range selecting more than one revision (`revision: [a, b]`) | `{"sirix": […]}` — `MultiRevisionEnvelope` |
 | a query | `{"rest": […]}` — `QueryResult` |
 
 ### Paginated reads
@@ -87,7 +87,7 @@ node.metadata.hash;             // "1977654af725e09e" — 16 hex digits, or unde
 
 `metadata.hash` is a **hexadecimal string**; the `ETag` header carries the same
 number in **decimal**. They are not interchangeable: sending the hex form as a
-precondition is rejected with `400`. A resource created without `hashType=ROLLING`
+precondition is rejected with `400`. A resource created without a `hashType` option
 stores no hashes, so `metadata.hash` is `undefined` and no `ETag` is issued.
 
 `MetaType.KEY` and `MetaType.KEYAndChild` ask for less:
@@ -114,7 +114,8 @@ An insertion mode is always sent, because the server requires one on a JSON
 resource. JSON supports `asFirstChild`, `asLeftSibling` and `asRightSibling`
 (`Insert`); XML additionally supports `replace` (`XmlInsert`).
 
-Every write takes `commitMessage` and `commitTimestamp`:
+Resource creation and updates accept `commitMessage` and `commitTimestamp`;
+see [TSC-203](spec/TSC-client.md#2-10-endpoint-surface) for per-route support:
 
 ```typescript
 await resource.update({nodeId: 2, data: "…", commitMessage: "renamed"});
@@ -213,6 +214,7 @@ the remaining behavior is tested normally.
 const commits = await resource.history();                       // newest first
 await resource.history({revisions: 10});
 await resource.history({startRevision: 3, endRevision: 7});
+await resource.pathSummary(3);                                  // paths at revision 3
 
 await resource.diff(1, 4);
 await resource.diff(new Date("2026-01-09"), new Date("2026-02-01"));
@@ -292,7 +294,7 @@ await resource.update({nodeId: 2, data: "<b/>", insert: XmlInsert.REPLACE});
 
 ## Errors
 
-Every failing request rejects with a `ServerError`:
+A failing HTTP response rejects with a `ServerError`:
 
 ```typescript
 import {ServerError, ServerErrorType} from "sirixdb";
@@ -311,8 +313,9 @@ try {
 
 `SirixClientError` marks a request the client refused to send — a contradictory
 option, an unrepresentable field name, a revision range the server cannot express.
-Both extend `Error`, and every method rejects rather than throwing synchronously, so
-one `try`/`catch` around an `await` is enough.
+Both extend `Error`; use `try`/`catch` around awaited requests to handle them.
+Fetch transport failures retain the platform error; browser upload transport
+failures reject with `SirixClientError`.
 
 ## Observability
 
@@ -330,11 +333,13 @@ These three need no token and work before you have one.
 |---|---|---|
 | `lastTopLevelNodeKey` | `startNodeKey` | The server retired the old name and answers `400`. |
 | `read({nodeId: 0})` read the whole resource | reads node `0` | Falsy values were dropped from the query string; `0`, `false` and `""` are values. |
-| `withMetaData` sent as `withMetadata` | `withMetaData` | The misspelling meant metadata was never actually requested. |
+| `withMetaData` sent as `withMetadata` | `withMetaData` | Canonical spelling; see [TSC-103](spec/TSC-client.md#tsc-103--metadata-query-parameter-spelling). |
 | `diff(first, second)` sent dates verbatim | dates resolved to revisions | The server accepts integers only. |
 | `metadata.hash` used as a precondition | the `ETag` value | The hash is hexadecimal, the `ETag` decimal; the hash is rejected with `400`. |
 | `deleteAll()` returned a boolean | returns `void`, rejects on failure | A `false` return was indistinguishable from a successful empty delete. |
 | `Database.getInfo()` typed as an array | `ResourceList` (`{resources: […]}`) | That is what the route returns. |
+| `Insert.REPLACE` | `XmlInsert.REPLACE` for XML; JSONiq replacement for JSON | See [Writing](#writing) for supported insertion modes. |
+| `hashKind` | removed | The server ignored it; see [Creating a resource](#creating-a-resource) for hash options. |
 | `JsonStore` escaped values as JSON | escapes for JSONiq | Any value with a quote or a backslash was stored corrupted. |
 | multiple updates joined by a newline | one comma-separated sequence | The old form was answered `400 err:XPST0003`. |
 | `fetch-ponyfill` dependency | the platform `fetch` | Node 18 and every current browser provide it. |

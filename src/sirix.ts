@@ -31,9 +31,9 @@ export class Sirix {
     }
 
     /**
-     * Stop the token-refresh timer. Call it before the process exits; a
-     * client that never refreshes (a server with `auth.mode=none` issues a
-     * token with no lifetime) has no timer to stop, and this is then a no-op.
+     * Stop automatic token refresh permanently. Responses from authentication
+     * already in flight cannot replace the current principal after shutdown,
+     * even when no refresh timer was armed.
      */
     public shutdown() {
         this._client.shutdown();

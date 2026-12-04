@@ -18,8 +18,9 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 - `Resource.getEtag()` resolves to `undefined` for a resource that stores no hashes,
   rather than the string `"undefined"`.
 - `Client.history()` no longer takes a content type: the route serves JSON only.
-- Every method returns a rejected promise on invalid input instead of throwing
-  synchronously, so one `try`/`catch` around an `await` suffices.
+- Request validation failures reject through promises; see [Errors](README.md#errors).
+- `Insert.REPLACE` and the ignored `hashKind` option are removed; see the
+  [migration guide](README.md#migrating-from-030).
 - `hashType` has no client-side default and is sent only when the caller passes it.
   The server's own default stores no hashes, so a resource created without it issues
   no conditional-write token.
@@ -45,8 +46,8 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 - Falsy parameter values were dropped from the query string, so `read({nodeId: 0})`
   read the whole resource and `prettyPrint: false` was silently omitted. `0`, `false`
   and `""` are values and are now sent; only `undefined` and `null` are left out.
-- The metadata parameter was spelled `withMetadata`, which the server ignores, so
-  metadata was never actually requested. It is `withMetaData`.
+- Canonicalized the metadata parameter spelling; see
+  [TSC-103](spec/TSC-client.md#tsc-103--metadata-query-parameter-spelling).
 - A header built from an absent value could be sent as the literal text
   `undefined`, which the server rejects with `400`.
 - `JsonStore` escaped values with JSON's rules (`\"`). A JSONiq string literal
@@ -63,9 +64,8 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
   work at all.
 - `JsonStore.deleteRecords()` deleted by array position, which the server answers
   with `500`. It deletes the bound item instead.
-- `JsonStore` finders now strip the `{revisionNumber, revisionTimestamp, revision}`
-  annotation the server adds to documents from a versioned resource, so they return
-  documents rather than wrappers.
+- `JsonStore` finders unwrap stored-node results while preserving projections; see
+  [TSC-112](spec/TSC-client.md#tsc-112--embedded-query-values-round-trip).
 - `Resource.diff()` sent `Date`s straight to a route that accepts integers only. It
   resolves each date through the history to the newest revision at or before that
   instant, and rejects a date no revision precedes.
@@ -120,13 +120,9 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 - Every generated query is pinned in full rather than by fragment, so a dropped
   clause fails a test; and a differential test harvests every parameter name the
   client can emit and looks each one up in the `openapi.yaml` a live server serves.
-- Mutation testing over `src/` is a required CI job, and every survivor was read
-  rather than only counted: that is what found four pieces of dead code, nine tests
-  that passed for the wrong reason, and a fixture that would have rejected a
-  conditional-write token the server itself had just issued.
-- CI runs on `pull_request` as well as `push`, across Node 18, 20 and 22, and
-  type-checks, builds, tests, audits the runtime dependencies and runs mutation
-  testing. The dead `.travis.yml` is removed.
+- Added CI build, type-check, contract/live tests, dependency audits and mutation
+  checks; see [Development](README.md#development) for triggers and scope. The dead
+  `.travis.yml` is removed.
 - Publishing is triggered by a published release, not by a push to the default
   branch, and checks that the tag and `package.json` agree.
 

@@ -176,7 +176,9 @@ const REVISION_ANNOTATION = ["revisionNumber", "revisionTimestamp", "revision"];
  * `{"revisionNumber": n, "revisionTimestamp": "…", "revision": <document>}`.
  * The store's finders are about documents, so they return the document; the
  * check is on the exact key set, so a stored document that merely happens to
- * have a `revision` field is left alone.
+ * have a `revision` field is left alone. Only apply this to stored-node
+ * results: projection constructors can produce ordinary objects with these
+ * same three keys and must remain intact.
  */
 function unwrapRevision(item: unknown): unknown {
     if (item === null || typeof item !== "object" || Array.isArray(item)) {
@@ -433,16 +435,10 @@ export default class JsonStore {
     }
 
     /**
-     * Render `value` as a JSONiq expression the server will store faithfully.
+     * Normalize `value` as JSON, then render it as JSONiq constructors.
      *
-     * This deliberately does **not** go through `jn:parse`. On a 1.0 server
-     * `jn:parse` does not process JSON backslash escapes: the JSON text
-     * `{"k": "he said \"hi\""}` is stored as `he said \"hi\"`, and
-     * `{"k": "a\nb"}` as the three characters `a`, `\`, `n`, `b` rather than
-     * a newline. Every value containing a quote, a backslash or a control
-     * character was silently corrupted. A JSONiq object constructor is parsed
-     * by the XQuery parser, which handles its own escaping correctly, so the
-     * value round-trips. See the server-defect note in `spec/TSC-client.md`.
+     * Avoid `jn:parse`: the server preserves JSON backslash escapes verbatim.
+     * See `spec/TSC-client.md`, TSC-112, for supported values and constraints.
      */
     private _value(value: unknown): string {
         return stringify(value);

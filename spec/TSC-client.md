@@ -70,8 +70,8 @@ supported; use 'startNodeKey' instead."}` whatever its value, and whether or not
 
 Numeric read, diff and serialization parameters MUST be sent whenever the caller
 supplied them, including the value `0`, and MUST be omitted only when the caller
-supplied `undefined`. Booleans MUST be sent including `false`. This covers at least
-`nodeId`, `maxLevel`, `maxChildren`, `numberOfNodes`, `nextTopLevelNodes`,
+supplied `undefined` or `null`. Booleans MUST be sent including `false`. This covers
+at least `nodeId`, `maxLevel`, `maxChildren`, `numberOfNodes`, `nextTopLevelNodes`,
 `startNodeKey`, `revision`, `startResultSeqIndex`, `endResultSeqIndex`,
 `include-data`, `useDeweyIDs` and `prettyPrint`.
 
@@ -167,8 +167,10 @@ change when it lands.
 - **Verified by:** `__tests__/client.test.ts`, `__tests__/errors.test.ts`,
   `__tests__/live/contract.live.test.ts`
 
-Updates MUST always send `insert`. The type system MUST NOT offer `replace` for a
-JSON resource: observed, `insert=replace` on a JSON resource is answered
+Updates MUST always send `insert`. The JSON `Insert` enum MUST NOT offer `replace`;
+`XmlInsert.REPLACE` is for XML resources only. `UpdateParams` accepts either enum,
+so callers MUST choose the mode for the resource type. Observed, `insert=replace`
+on a JSON resource is answered
 `400 … "No enum constant io.sirix.rest.crud.json.JsonInsertionMode.REPLACE"`, and
 omitting `insert` is answered `400 … "Insertion mode must be given."`.
 
@@ -288,9 +290,9 @@ is Node-only; in a browser `setTimeout` returns a number.
 - **Oracle:** `REST-209`, `REST-211`; `openapi.yaml` `Error`
 - **Verified by:** `__tests__/errors.test.ts`, `__tests__/live/contract.live.test.ts`
 
-A failed request MUST reject with an error that is an instance of `Error`, carries
-the HTTP status, and exposes the server's `message` when the body is the documented
-`{"statusCode","message"}` envelope. The classification MUST cover the statuses the
+A failing HTTP response MUST reject with an error that is an instance of `Error`,
+carries the HTTP status, and exposes the server's `message` when the body is the
+documented `{"statusCode","message"}` envelope. The classification MUST cover the statuses the
 oracle documents: 400, 401, 403, 404, 409, 410, 412, 428 and 500. A `412` MUST NOT be
 reported as a generic failure, because `REST-211` requires a client to tell a stale
 token from a malformed request.
@@ -530,28 +532,11 @@ newline-joined sequence and the `jn:parse` round trip both survived their origin
 tests.
 
 **Mutation testing** answers a third question: "would these tests notice?".
-`npm run test:mutation` runs Stryker over its configured source files. CI limits
-pull requests to added/modified source files; Monday scheduled and manual runs
-cover the full configured set. Neither trigger publishes. It is not a score to
-decorate the repository with — every survivor is read. Doing so found four pieces of
-dead code (a `super()` argument overwritten two lines later, a ternary between two
-equal calls, two defaults no caller could reach, and a ternary between two wordings
-of one message), nine tests that passed for the wrong reason, and one defect in the
-contract server itself. Where a survivor is justified rather than killed, it falls
-into one of three groups: the wording of an error message, a request detail this
-server supplies by default, or a mutation that is equivalent by construction. The
-reasoning for each group is in the pull request.
-
-One reported survivor is unexplained, and is recorded here rather than removed. A
-mutant on `constants.ts:96` empties an error message that three tests assert;
-applying it by hand fails all three, yet the tool reports it as survived and lists
-one of those tests as having run against it. Narrowing by jest's module graph was
-the obvious suspect, so `jest.enableFindRelatedTests` is off, but that changed
-neither the score nor this survivor. The measured score is therefore a floor, and
-`thresholds.break` is set below it. The behaviour itself is pinned by tests that go
-red when it breaks, which is the property that matters; the discrepancy is in the
-measurement, and claiming otherwise would be the same mistake this spec exists to
-prevent.
+See [Development](../README.md#development) for commands and CI scope, and
+[`stryker.config.json`](../stryker.config.json) for mutation targets, thresholds
+and test-selection settings. Inspect the generated `reports/mutation/index.html`
+for the measured score and individual survivors from a run; review them under
+TSC-305 rather than treating a passing score as proof that every mutation was caught.
 
 ---
 
