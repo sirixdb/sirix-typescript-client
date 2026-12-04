@@ -66,11 +66,14 @@ jobs:
         env:
           SIRIX_URI: http://127.0.0.1:9443
 
-  mutation:
-    name: Mutation testing
-    if: github.event_name != 'push'
+  mutation_plan:
+    name: Select mutation shards
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 60 }}
+    timeout-minutes: 5
+    outputs:
+      files: ${{ steps.plan.outputs.files }}
+      matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,23 +81,66 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-      - run: npm ci
-      - name: Mutate changed source files
-        if: github.event_name == 'pull_request'
+      - id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          node <<'NODE'
-          const {execFileSync, spawnSync} = require('node:child_process');
-          const files = execFileSync('git', ['diff', '--name-only', '--diff-filter=AMR', process.env.BASE_SHA, process.env.HEAD_SHA, '--', 'src/'], {encoding: 'utf8'})
-            .trim().split('\n').filter(file => file.endsWith('.ts') && !file.endsWith('.d.ts'));
-          if (files.length > 0) {
-            const result = spawnSync('npm', ['run', 'test:mutation', '--', '--mutate', files.join(','), '--concurrency', '4'], {stdio: 'inherit'});
-            process.exit(result.status ?? 1);
-          }
-          NODE
+        run: node scripts/mutation-ci.mjs plan >> "$GITHUB_OUTPUT"
+
+  mutation_shards:
+    name: Mutation shard (${{ matrix.file }})
+    needs: mutation_plan
+    if: github.event_name == 'pull_request' && needs.mutation_plan.outputs.files != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.mutation_plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Configure this source file
+        env:
+          MUTATE_FILE: ${{ matrix.file }}
+        run: node scripts/mutation-ci.mjs shard-config > stryker.shard.config.json
+      - run: npm run test:mutation -- stryker.shard.config.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-shard-${{ matrix.shard }}
+          path: reports/mutation
+          if-no-files-found: error
+
+  mutation:
+    name: Mutation testing
+    needs: [mutation_plan, mutation_shards]
+    # Keep the required check visible even when a shard fails or times out.
+    if: always() && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 5 || 60 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'pull_request' && needs.mutation_plan.outputs.files != '[]'
+        with:
+          pattern: mutation-shard-*
+          path: reports/shards
+      - name: Enforce combined mutation score
+        if: github.event_name == 'pull_request'
+        env:
+          MUTATION_FILES: ${{ needs.mutation_plan.outputs.files }}
+          PLAN_RESULT: ${{ needs.mutation_plan.result }}
+          SHARDS_RESULT: ${{ needs.mutation_shards.result }}
+        run: node scripts/mutation-ci.mjs aggregate
       - name: Mutate all configured source files
         if: github.event_name != 'pull_request'
         run: npm run test:mutation -- --concurrency 4

@@ -373,9 +373,15 @@ SIRIX_URI=http://127.0.0.1:9443 npm run test:live
 Without `SIRIX_URI` they are skipped, and the skip is visible in the report. CI runs
 both suites, the live one against a `sirixdb/sirix` service container.
 
-Pull requests mutate only added or modified TypeScript source files, with a
-20-minute timeout. A Monday schedule and manual CI runs mutate all configured
-source files, with a 60-minute timeout. These CI triggers never publish a package;
+Pull requests mutate added, modified, or renamed TypeScript source files, with
+one independent runner per file and a 20-minute timeout per shard. Every shard
+must complete successfully; a final job combines all JSON reports and enforces
+the configured 88% mutation score across all selected mutants, weighted by mutant
+count. Shard HTML reports and the combined JSON report are saved as artifacts.
+Missing reports, failed shards, and job timeouts fail the final check. A PR with
+no changed source files has no mutants to run. A Monday schedule and manual CI
+runs mutate all configured source files, with a 60-minute timeout and the same
+score threshold. These CI triggers never publish a package;
 publishing runs only when a release is published.
 
 ## License

@@ -504,7 +504,7 @@ authorization, server, and connection failures MUST reject.
 | TSC-302 | No runtime dependency may carry a known high-severity advisory. `@xmldom/xmldom` MUST be at or above `0.9.12`, the first release with no open high-severity advisory on either the `0.8.x` or the `0.9.x` line, and the stale `@types/xmldom` duplicate MUST be removed (`0.9.x` ships its own typings). `npm audit --omit=dev` MUST report no high or critical finding. | MUST |
 | TSC-303 | CI MUST run on `pull_request` as well as `push`, MUST build, type-check and test, and MUST run on supported Node versions. The dead `.travis.yml` MUST be removed. | MUST |
 | TSC-304 | Publishing MUST be triggered by a release tag, never by a push to the default branch. The tag/version guard MUST exit successfully for matching package versions and fail for mismatches before publishing; `__tests__/workflows.test.ts` executes the guard in isolated fixtures without publishing. | MUST |
-| TSC-305 | Pull requests MUST mutate changed TypeScript source files within 20 minutes; scheduled/manual CI MUST run all configured mutants within 60 minutes. Surviving mutants MUST be killed or justified in writing. | MUST |
+| TSC-305 | Pull requests MUST mutate every added, modified, or renamed TypeScript source file in independent per-file shards, with a 20-minute timeout per shard. All shards MUST succeed and provide complete JSON reports; the final check MUST aggregate every selected mutant and enforce the configured 88% score across their combined counts, not an average of shard percentages. Missing reports, failed/cancelled shards, and job timeouts MUST fail the final check. PRs without changed source files have no mutants to run. Scheduled/manual CI MUST retain all configured mutants, the same threshold, and a 60-minute timeout. Surviving mutants MUST be killed or justified in writing. | MUST |
 | TSC-306 | `README.md` MUST document the full 1.0 surface and the breaking changes from `0.3.0`; `CHANGELOG.md` MUST list them. | MUST |
 
 ---
@@ -561,7 +561,7 @@ TSC-305 rather than treating a passing score as proof that every mutation was ca
 | TSC-115 | n/a — the check needs the schema a real server serves | `__tests__/live/schema.live.test.ts` |
 | TSC-116 | `__tests__/upload.test.ts` | `__tests__/live/upload.live.test.ts`, through a minimal `XMLHttpRequest` over `node:http` |
 | TSC-201 … TSC-210 | see the table in section 2 | see the table in section 2 |
-| TSC-301 … TSC-306 | `package.json`, `.github/workflows/`, `README.md`, `CHANGELOG.md`, `stryker.config.json` | n/a |
+| TSC-301 … TSC-306 | `package.json`, `.github/workflows/`, `scripts/mutation-ci.mjs`, `README.md`, `CHANGELOG.md`, `stryker.config.json` | n/a |
 
 ## Known server defects observed while writing this client
 

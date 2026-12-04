@@ -14,11 +14,15 @@
   "coverageAnalysis": "perTest",
   "reporters": [
     "html",
+    "json",
     "clear-text",
     "progress"
   ],
   "htmlReporter": {
     "fileName": "reports/mutation/index.html"
+  },
+  "jsonReporter": {
+    "fileName": "reports/mutation/mutation.json"
   },
   "mutate": [
     "src/params.ts",
