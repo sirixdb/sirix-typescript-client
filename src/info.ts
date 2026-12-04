@@ -76,7 +76,7 @@ type Revision = number | Date
 enum MetaType {
     ALL = "true",
     KEY = "nodeKey",
-    KEY_AND_CHILD_COUNT = "nodeKeyAndChildCount"
+    KEYAndChild = "nodeKeyAndChildCount"
 }
 
 /** Serialization and revision-selection parameters of a resource read. */
@@ -162,12 +162,6 @@ interface UpdateParams {
     etag?: string,
     commitMessage?: string,
     commitTimestamp?: string,
-}
-
-/** Parameters of a delete (`DELETE /{database}/{resource}`). */
-interface DeleteParams {
-    nodeId?: number | null,
-    etag?: string | null,
 }
 
 /** Body and query parameters of a query request. */
@@ -462,7 +456,6 @@ export {
     BulkCreateResourceParams,
     CreateResourceParams,
     UpdateParams,
-    DeleteParams,
     QueryParams,
     PlanStage,
     HistoryParams,

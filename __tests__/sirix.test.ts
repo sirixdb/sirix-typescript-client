@@ -25,13 +25,13 @@ describe("global query (TSC-209)", () => {
         expect(JSON.parse(server.last.body)).toEqual({query: postQuery});
     });
 
-    test("returns the rest envelope rather than raw text", async () => {
-        await expect(sirix.query({query: postQuery})).resolves.toEqual({rest: []});
+    test("returns the rest envelope as raw text", async () => {
+        await expect(sirix.query({query: postQuery})).resolves.toBe('{"rest":[]}');
     });
 
     test("an empty result sequence is a success, not a failure", async () => {
         const result = await sirix.query({query: "for $i in (1) where $i gt 5 return $i"});
-        expect(result).toEqual({rest: []});
+        expect(result).toBe('{"rest":[]}');
     });
 
     test("carries the result-sequence window", async () => {
@@ -53,7 +53,8 @@ describe("global query (TSC-209)", () => {
 
     test("plan=true returns the results-and-plan wrapper", async () => {
         const result = await sirix.query({query: postQuery, plan: true, planStage: "optimized"});
-        expect(result).toEqual({results: {rest: []}, plan: {type: "MainModule"}});
+        expect(typeof result).toBe("string");
+        expect(JSON.parse(result)).toEqual({results: {rest: []}, plan: {type: "MainModule"}});
         expect(JSON.parse(server.last.body)).toMatchObject({plan: true, planStage: "optimized"});
     });
 
@@ -62,8 +63,12 @@ describe("global query (TSC-209)", () => {
         expect(JSON.parse(server.last.body).plan).toBe(false);
     });
 
-    test("queryRaw returns the body verbatim", async () => {
-        await expect(sirix.queryRaw({query: postQuery})).resolves.toBe('{"rest":[]}');
+    test("query preserves response-body whitespace", async () => {
+        sirix.shutdown();
+        await server.stop();
+        server = await startContractServer({queryEnvelope: ' { "rest": [1] }\n'});
+        sirix = await sirixInit(server.uri, {username: "admin", password: "admin"});
+        await expect(sirix.query({query: "1"})).resolves.toBe(' { "rest": [1] }\n');
     });
 });
 

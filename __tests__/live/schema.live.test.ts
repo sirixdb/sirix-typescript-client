@@ -68,7 +68,7 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
             nodeId: 2, metaType: MetaType.ALL, maxLevel: 1
         }).catch(ignore);
         await resource.readWithMetadata({
-            nodeId: 2, metaType: MetaType.KEY_AND_CHILD_COUNT
+            nodeId: 2, metaType: MetaType.KEYAndChild
         }).catch(ignore);
         await resource.update({
             nodeId: 2,
@@ -80,7 +80,7 @@ describeLive("served schema agrees with what the client emits (TSC-115)", () => 
         }).catch(ignore);
         // `deleteResource` declares only `nodeId` and `If-Match`; the commit
         // parameters are not offered there (see TSC-203).
-        await resource.delete({nodeId: 2, etag: "1234567890"}).catch(ignore);
+        await resource.delete(2, "1234567890").catch(ignore);
         await resource.diff(1, 2, {nodeId: 2, maxLevel: 3, includeData: true}).catch(ignore);
         await resource.history({revisions: 1}).catch(ignore);
         await resource.history({startRevision: 1, endRevision: 2}).catch(ignore);

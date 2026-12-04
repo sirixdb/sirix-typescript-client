@@ -135,7 +135,7 @@ describe("metadata reads (TSC-103, TSC-108)", () => {
     });
 
     test("honours an explicit metadata mode", async () => {
-        await resource.readWithMetadata({metaType: MetaType.KEY_AND_CHILD_COUNT});
+        await resource.readWithMetadata({metaType: MetaType.KEYAndChild});
         expect(server.last.query.get("withMetaData")).toBe("nodeKeyAndChildCount");
     });
 
@@ -251,9 +251,9 @@ describe("conditional-write token (TSC-105)", () => {
         expect(server.last.headers.accept).toBe("application/json");
     });
 
-    test("supportsPreconditions reports the resource's hash configuration", async () => {
-        await expect(resource.supportsPreconditions()).resolves.toBe(false);
-        await expect(db.resource("hashed").supportsPreconditions()).resolves.toBe(true);
+    test("getEtag reports whether the resource stores hashes", async () => {
+        await expect(resource.getEtag()).resolves.toBeUndefined();
+        await expect(db.resource("hashed").getEtag()).resolves.toBe(rollingEtag);
     });
 
     test("an update on a hashless resource sends no precondition header at all", async () => {
@@ -325,20 +325,20 @@ describe("delete (TSC-105)", () => {
     });
 
     test("a subtree delete reads the token first", async () => {
-        await db.resource("hashed").delete({nodeId: 2});
+        await db.resource("hashed").delete(2);
         expect(server.byMethod("HEAD")).toHaveLength(1);
         expect(server.byMethod("DELETE")[0].headers["if-match"]).toBe(rollingEtag);
     });
 
     test("a subtree delete of a hashless resource sends no header", async () => {
-        await resource.delete({nodeId: 2});
+        await resource.delete(2);
         const del = server.byMethod("DELETE")[0];
         expect(del.query.get("nodeId")).toBe("2");
         expect(del.headers["if-match"]).toBeUndefined();
     });
 
     test("deleting node 0 narrows the delete instead of removing the resource", async () => {
-        await resource.delete({nodeId: 0});
+        await resource.delete(0);
         expect(server.byMethod("DELETE")[0].query.get("nodeId")).toBe("0");
     });
 });
@@ -465,17 +465,25 @@ describe("create (TSC-107, TSC-207)", () => {
 
 describe("delete parameter handling (TSC-105)", () => {
     test("an explicit null nodeId removes the whole resource", async () => {
-        await resource.delete({nodeId: null});
+        await resource.delete(null);
         expect(server.last.method).toBe("DELETE");
         expect(server.last.query.has("nodeId")).toBe(false);
         // No token is read, because there is no node to read one for.
         expect(server.byMethod("HEAD")).toHaveLength(0);
     });
 
-    test("an explicit etag is used and no token is read first", async () => {
-        await resource.delete({nodeId: 2, etag: "4242"});
+    test("the positional node and token delete only node 2", async () => {
+        await resource.delete(2, "4242");
+        expect(server.byMethod("DELETE")[0].query.get("nodeId")).toBe("2");
         expect(server.byMethod("HEAD")).toHaveLength(0);
         expect(server.last.headers["if-match"]).toBe("4242");
+    });
+
+    test("a positional null token reads the node token before deletion", async () => {
+        await db.resource("hashed").delete(2, null);
+        expect(server.byMethod("HEAD")).toHaveLength(1);
+        expect(server.byMethod("DELETE")[0].query.get("nodeId")).toBe("2");
+        expect(server.byMethod("DELETE")[0].headers["if-match"]).toBe(rollingEtag);
     });
 
     test("an update with an explicit etag reads no token first", async () => {

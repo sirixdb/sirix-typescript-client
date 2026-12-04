@@ -5,9 +5,7 @@ import {
     DatabaseInfo,
     DBType,
     LoginInfo,
-    QueryParams,
-    QueryResult,
-    QueryResultWithPlan
+    QueryParams
 } from './info'
 
 export function sirixInit(sirixUri: string, loginInfo: LoginInfo): Promise<Sirix> {
@@ -64,21 +62,7 @@ export class Sirix {
             .then(data => data.databases as DatabaseInfo[]);
     }
 
-    /**
-     * `POST /` — run a JSONiq / XQuery expression over the whole store.
-     *
-     * Returns the parsed `{"rest": […]}` envelope, or the
-     * `{"results", "plan"}` wrapper when `plan` is set. An empty result
-     * sequence — including an updating query that produced none — is
-     * `{"rest": []}`.
-     */
-    public query(query: QueryParams): Promise<QueryResult | QueryResultWithPlan> {
-        return this._client.postQuery(query)
-            .then(res => res.json() as Promise<QueryResult | QueryResultWithPlan>);
-    }
-
-    /** `POST /` — run a query and return the response body verbatim. */
-    public queryRaw(query: QueryParams): Promise<string> {
+    public query(query: QueryParams): Promise<string> {
         return this._client.postQuery(query).then(res => res.text());
     }
 

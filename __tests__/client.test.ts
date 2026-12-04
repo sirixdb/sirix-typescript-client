@@ -99,19 +99,26 @@ describe("precondition header (TSC-105)", () => {
     });
 
     test("a delete without a nodeId sends no nodeId parameter at all", async () => {
-        await client.resourceDelete("testing", ContentType.JSON, "test", {});
+        await client.resourceDelete("testing", ContentType.JSON, "test");
         expect(server.last.search).toBe("");
         expect(server.last.headers["if-match"]).toBeUndefined();
     });
 
     test("a delete of node 0 narrows the delete rather than widening it", async () => {
-        await client.resourceDelete("testing", ContentType.JSON, "test", {nodeId: 0});
+        await client.resourceDelete("testing", ContentType.JSON, "test", 0);
         expect(server.last.query.get("nodeId")).toBe("0");
+    });
+
+    test("the positional delete forwards node 2 and its token", async () => {
+        await client.resourceDelete("testing", ContentType.JSON, "test", 2, "4242");
+        expect(server.last.method).toBe("DELETE");
+        expect(server.last.query.get("nodeId")).toBe("2");
+        expect(server.last.headers["if-match"]).toBe("4242");
     });
 
     test("a delete with a null token sends no header", async () => {
         await client.resourceDelete("testing", ContentType.JSON, "test",
-            {nodeId: 2, etag: null});
+            2, null);
         expect(server.last.headers["if-match"]).toBeUndefined();
     });
 });

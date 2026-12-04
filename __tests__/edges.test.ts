@@ -367,7 +367,7 @@ describe("a whole-resource delete carries nothing but the method", () => {
         });
         const sirix = await sirixInit(running.uri, {username: "a", password: "b"});
         const resource = sirix.database("testing", DBType.JSON).resource("test");
-        await resource.delete({nodeId: null} as unknown as {nodeId?: number});
+        await resource.delete(null);
         const sent = lastOf("DELETE");
         expect([...sent.query.keys()]).toEqual([]);
         expect(sent.headers["content-type"]).toBeUndefined();
@@ -380,7 +380,7 @@ describe("a whole-resource delete carries nothing but the method", () => {
         });
         const sirix = await sirixInit(running.uri, {username: "a", password: "b"});
         const resource = sirix.database("testing", DBType.JSON).resource("test");
-        await resource.delete({nodeId: 2});
+        await resource.delete(2);
         const sent = lastOf("DELETE");
         expect(sent.query.get("nodeId")).toBe("2");
         expect(sent.headers["if-match"]).toBeDefined();

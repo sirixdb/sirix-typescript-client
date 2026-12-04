@@ -80,9 +80,13 @@ describe("JSONiq string rendering (TSC-112)", () => {
         expect(jsoniqString("a\nb")).toBe('"a\nb"');
     });
 
-    test("a NUL is spliced in", () => {
-        expect(jsoniqString("a\u0000b"))
-            .toBe('concat("a", codepoints-to-string(0), "b")');
+    test("a NUL is rejected under the XML character contract", () => {
+        expect(() => jsoniqString("a\u0000b")).toThrow(SirixClientError);
+    });
+
+    test("valid Unicode and allowed controls remain representable", () => {
+        expect(jsoniqString("\uD7FF\uE000\uFFFD😀")).toBe('"\uD7FF\uE000\uFFFD😀"');
+        expect(jsoniqString("\u007F")).toBe("codepoints-to-string(127)");
     });
 
     test("a quote and a backslash together are both handled", () => {
@@ -94,6 +98,48 @@ describe("JSONiq string rendering (TSC-112)", () => {
         expect(jsoniqString("")).toBe('""');
     });
 });
+describe("XML-invalid strings reject before HTTP (TSC-112, Brackit CodepointsToString)", () => {
+    const invalid = [
+        ...Array.from({length: 32}, (_, point) => point).filter(point => ![9, 10, 13].includes(point)),
+        0xD800, 0xDFFF, 0xFFFE, 0xFFFF,
+    ];
+
+    test.each(invalid)("rejects code point %i in every string consumer", async point => {
+        const value = `a${String.fromCharCode(point)}b`;
+        const operations = [
+            () => store.insertOne({text: value}),
+            () => store.insertOne({[value]: 1}),
+            () => store.insertMany([{ok: 1}, {nested: [{text: value}]}]),
+            () => store.insertMany([{[value]: 1}]),
+            () => store.findAll({text: value}),
+            () => store.findAll({[value]: 1}),
+            () => store.findOne({text: value}),
+            () => store.findAll({}, [value]),
+            () => store.findOne({}, [value]),
+            () => store.updateByKey(2, {text: value}),
+            () => store.updateByKey(2, {[value]: 1}),
+            () => store.updateByKey(2, {text: value}, true),
+            () => store.updateMany({text: value}, {ok: 1}),
+            () => store.updateMany({[value]: 1}, {ok: 1}),
+            () => store.updateMany({}, {text: value}),
+            () => store.updateMany({}, {[value]: 1}),
+            () => store.updateMany({}, {[value]: 1}, true),
+            () => store.deleteFieldsByKey(2, [value]),
+            () => store.deleteField({text: value}, ["ok"]),
+            () => store.deleteField({[value]: 1}, ["ok"]),
+            () => store.deleteField({}, [value]),
+            () => store.deleteRecords({text: value}),
+            () => store.deleteRecords({[value]: 1}),
+            () => sirix.database(value, DBType.JSON).jsonStore("store").findAll({}),
+            () => sirix.database("testing", DBType.JSON).jsonStore(value).findAll({}),
+        ];
+        for (const operation of operations) {
+            await expect(operation()).rejects.toBeInstanceOf(SirixClientError);
+        }
+        expect(server.requests).toHaveLength(0);
+    });
+});
+
 describe("insertOne / insertMany (TSC-112)", () => {
     test("an apostrophe in a value needs no escape and no jn:parse", async () => {
         await store.insertOne({note: "it's fine"});

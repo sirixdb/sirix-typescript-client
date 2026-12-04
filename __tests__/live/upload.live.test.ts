@@ -83,11 +83,11 @@ describeLive("browser upload, live (TSC-116)", () => {
         async () => {
             const hashed = db.resource("hashed_upload");
             await hashed.createBrowser("[]", {xhr: nodeXhr, hashType: "ROLLING"});
-            await expect(hashed.supportsPreconditions()).resolves.toBe(true);
+            await expect(hashed.getEtag()).resolves.toEqual(expect.any(String));
 
             const plain = db.resource("plain_upload");
             await plain.createBrowser("[]", {xhr: nodeXhr});
-            await expect(plain.supportsPreconditions()).resolves.toBe(false);
+            await expect(plain.getEtag()).resolves.toBeUndefined();
         });
 
     test("progress is reported for the body that was sent", async () => {

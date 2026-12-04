@@ -43,12 +43,11 @@ const UPDATE_FUNCTION =
  *   literal yields exactly one backslash.
  * - A carriage return is normalised to a line feed along with the rest of
  *   the query text, so `"e\rf"` stores `e` newline `f`.
- * - The remaining C0 controls have no literal spelling either.
  *
  * A tab and a line feed do survive as themselves and keep the query
  * readable, so they are not listed here.
  */
-const NOT_IN_LITERAL = /[\\\u0000-\u0008\u000B-\u001F\u007F]/;
+const NOT_IN_LITERAL = /[\\\r\u007F]/;
 
 /** One character as `codepoints-to-string(n)`, which the engine decodes. */
 function codepoint(ch: string): string {
@@ -57,6 +56,9 @@ function codepoint(ch: string): string {
 
 /** Quote `value` as a JSONiq double-quoted string literal. */
 function literal(value: string): string {
+    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/u.test(value)) {
+        throw new SirixClientError("JSONiq strings cannot contain XML-invalid Unicode code points.");
+    }
     return `"${value.replace(/"/g, '""')}"`;
 }
 
@@ -66,7 +68,7 @@ function literal(value: string): string {
  * Inside a literal the only escape is **doubling the delimiter**: two
  * quote characters stand for one. Characters a literal cannot carry (see
  * {@link NOT_IN_LITERAL}) are spliced in as `codepoints-to-string(n)` and
- * the pieces joined with `concat`, so every string round-trips.
+ * the pieces joined with `concat`.
  */
 export function jsoniqString(value: string): string {
     if (!NOT_IN_LITERAL.test(value)) {

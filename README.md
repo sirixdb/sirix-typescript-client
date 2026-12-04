@@ -90,7 +90,7 @@ number in **decimal**. They are not interchangeable: sending the hex form as a
 precondition is rejected with `400`. A resource created without `hashType=ROLLING`
 stores no hashes, so `metadata.hash` is `undefined` and no `ETag` is issued.
 
-`MetaType.KEY` and `MetaType.KEY_AND_CHILD_COUNT` ask for less:
+`MetaType.KEY` and `MetaType.KEYAndChild` ask for less:
 
 ```typescript
 await resource.readWithMetadata({nodeId: 2, metaType: MetaType.KEY});
@@ -106,7 +106,7 @@ value — `OBJECT_NAMED_STRING`, `OBJECT_NAMED_NUMBER` and the rest of the
 ```typescript
 await resource.update({nodeId: 2, data: JSON.stringify({name: "Grace"})});
 await resource.update({nodeId: 2, data: "…", insert: Insert.RIGHT});
-await resource.delete({nodeId: 2});
+await resource.delete(2);
 await resource.delete();                     // the whole resource
 ```
 
@@ -133,8 +133,8 @@ if (token !== undefined) {
 
 Treat the token as **opaque**: read it, carry it back unchanged, never parse it. It
 is a decimal integer today — which may be negative — and `REST-204`/`REST-205`
-replace it with an `<incarnation-hex>.<revision>` pair. `supportsPreconditions()`
-tells you whether a resource issues one at all.
+replace it with an `<incarnation-hex>.<revision>` pair. `getEtag()` returns
+`undefined` when no hashes are stored.
 
 ### Creating a resource
 
@@ -213,11 +213,14 @@ and commits nothing.
 ## Queries
 
 ```typescript
-await sirix.query({query: "for $i in (1, 2, 3) return $i"});     // {rest: [1, 2, 3]}
+await sirix.query({query: "for $i in (1, 2, 3) return $i"});     // '{"rest":[1,2,3]}'
 await sirix.query({query: "…", startResultSeqIndex: 0, endResultSeqIndex: 9});
 await sirix.query({query: "…", plan: true, planStage: "optimized"});
-await resource.query("…");
+await resource.query({query: "…"});
 ```
+
+`Sirix.query()` returns the response body as a string, including query plans.
+Use `JSON.parse()` to inspect JSON results. `Resource.query()` returns parsed JSON.
 
 An empty result is `{"rest": []}` and is a success, not a failure.
 
@@ -237,13 +240,14 @@ await store.updateMany({name: "Ada"}, {age: 37});
 await store.deleteRecords({name: "Ada"});
 ```
 
-Values round-trip exactly, including quotes, backslashes, newlines and control
-characters: the store builds JSONiq constructors and escapes them for JSONiq, not for
-JSON. A field *name* containing a backslash or a control character cannot be written
-into a query path, so the operations that address a field by name — `updateByKey`,
-`deleteFieldsByKey`, `deleteField` and projections — reject it with a
-`SirixClientError` instead of corrupting the record. `insertOne`, `insertMany` and
-`updateMany` accept any name.
+Supported values round-trip exactly, including quotes, backslashes, tabs, newlines
+and carriage returns. The store builds JSONiq constructors and escapes them for
+JSONiq. XML-invalid code points — U+0000–0008, U+000B–000C, U+000E–001F,
+unpaired surrogates, U+FFFE and U+FFFF — are rejected with `SirixClientError` in
+keys and values before a request is sent. A field name containing a backslash,
+carriage return or DEL cannot be written into a query path, so `updateByKey`,
+`deleteFieldsByKey`, `deleteField` and projections reject it as well. `insertOne`,
+`insertMany` and `updateMany` accept those XML-valid names through computed keys.
 
 ## XML resources
 

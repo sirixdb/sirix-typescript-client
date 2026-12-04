@@ -56,6 +56,19 @@ describeLive("live JsonStore (TSC-112, TSC-113, TSC-114)", () => {
         await expect(store.findAll({})).resolves.toEqual([{path: "C:\\tmp\\a"}]);
     });
 
+    test("XML-invalid values reject without changing stored data", async () => {
+        const store = await freshStore("invalid_codepoint");
+        await expect(store.insertOne({text: "a\u0000b"})).rejects.toBeInstanceOf(SirixClientError);
+        await expect(store.findAll({})).resolves.toEqual([]);
+    });
+
+    test("valid Unicode values round-trip", async () => {
+        const store = await freshStore("unicode");
+        const text = "\uD7FF\uE000\uFFFD😀";
+        await store.insertOne({text});
+        await expect(store.findAll({})).resolves.toEqual([{text}]);
+    });
+
     test("a carriage return in a value round-trips", async () => {
         const store = await freshStore("cr");
         await store.insertOne({note: "a\rb"});
@@ -136,6 +149,17 @@ describeLive("live JsonStore (TSC-112, TSC-113, TSC-114)", () => {
         const store = await freshStore("project");
         await store.insertOne({a: 1, b: "x"});
         await expect(store.findAll({}, ["b"])).resolves.toEqual([{b: "x"}]);
+    });
+
+    test("projection fields matching revision annotation names stay intact", async () => {
+        const store = await freshStore("revision_fields");
+        const document = {revisionNumber: 7, revisionTimestamp: "custom", revision: {a: 1}};
+        await store.insertOne(document);
+        const fields = ["revisionNumber", "revisionTimestamp", "revision"];
+        await expect(store.findAll({}, fields)).resolves.toEqual([document]);
+        await expect(store.findOne({}, fields)).resolves.toEqual(document);
+        await expect(store.findAll({})).resolves.toEqual([document]);
+        await expect(store.findOne({})).resolves.toEqual(document);
     });
 
     test("findOne returns the first match and null when there is none", async () => {

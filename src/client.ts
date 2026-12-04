@@ -4,7 +4,6 @@ import {
     Commit,
     ContentType,
     CreateResourceParams,
-    DeleteParams,
     DiffParams,
     History,
     HistoryParams,
@@ -315,8 +314,7 @@ export default class Client {
     }
 
     public resourceDelete(dbName: string, contentType: ContentType, resource: string,
-                          deleteParams: DeleteParams): Promise<Response> {
-        const {nodeId, etag} = deleteParams;
+                          nodeId?: number | null, etag?: string | null): Promise<Response> {
         if (nodeId === undefined || nodeId === null) {
             // Whole-resource delete: a nodeId must not be sent at all, and no
             // precondition applies.

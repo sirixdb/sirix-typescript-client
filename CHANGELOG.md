@@ -13,8 +13,6 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
   route actually returns, instead of an array.
 - `Sirix.deleteAll()` returns `void` and rejects on failure, instead of returning a
   boolean that could not be told apart from a successful empty delete.
-- `Sirix.query()` returns the parsed `{"rest": […]}` envelope; `queryRaw()` returns
-  the response body as a string.
 - `Resource.read()` with a revision range returns `MultiRevisionEnvelope`, and a
   continuation page returns `RecordPage`; both were previously typed as the value.
 - `Resource.getEtag()` resolves to `undefined` for a resource that stores no hashes,
@@ -33,9 +31,6 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
   three bare event callbacks, and returns a promise of the status. It previously
   returned nothing, ignored the creation parameters, and reported a failing status
   and a dropped connection through the same opaque callback.
-- `MetaType.KEYAndChild` is `MetaType.KEY_AND_CHILD_COUNT`, consistent with its
-  siblings. The wire value is unchanged.
-
 - Bulk resource creation accepts only `hashType` and `useDeweyIDs` through
   `BulkCreateResourceParams`; commit fields and existence preconditions belong
   to single-resource creation.
@@ -55,7 +50,8 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 - `JsonStore` embedded values through `jn:parse`, which does not decode JSON escape
   sequences on a 1.0 server: a newline was stored as a backslash followed by `n`.
   Values are now built as JSONiq constructors, with characters no literal can carry
-  spliced in as `codepoints-to-string(n)`.
+  spliced in as `codepoints-to-string(n)`. XML-invalid code points are rejected
+  in keys and values before sending a request.
 - `JsonStore` joined multiple updating expressions with a newline, which left two
   top-level XQuery expressions and was answered `400 err:XPST0003`. They now form
   one comma-separated sequence, so multi-document inserts and multi-field updates
@@ -94,7 +90,7 @@ written down in [`spec/TSC-client.md`](spec/TSC-client.md) and mapped to a test.
 ### Added
 
 - `Resource.revert()`, `Resource.pathSummary()`, `Resource.history()` selectors
-  (`revisions`, `startRevision`, `endRevision`), and `Resource.supportsPreconditions()`.
+  (`revisions`, `startRevision`, `endRevision`).
 - `Database.createResources()` for multipart bulk create.
 - `Sirix.health()`, `Sirix.metrics()`, `Sirix.openapi()` and `Sirix.logout()`.
 - `createOnly` / `replaceOnly` on resource creation, sending `If-None-Match: *` and

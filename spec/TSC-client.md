@@ -303,12 +303,17 @@ most tooling. Lesson: anything thrown across a library boundary must extend `Err
 
 ### TSC-112 — Embedded query values round-trip
 
-Every value the `JsonStore` writes or matches on MUST reach the server as the value
-the caller gave, and MUST come back from a read unchanged. The store MUST build
-values as JSONiq object and array constructors and MUST NOT route them through
+Every supported value the `JsonStore` writes or matches on MUST reach the server
+as the value the caller gave, and MUST come back from a read unchanged. The store
+MUST build values as JSONiq object and array constructors and MUST NOT route them through
 `jn:parse`. Inside a JSONiq string literal the only escape is **doubling the
 delimiter** (`""` is one `"`); a character that no literal can carry MUST be spliced
-in as `codepoints-to-string(n)` and the pieces joined with `concat`.
+in as `codepoints-to-string(n)` and the pieces joined with `concat`, provided
+that the code point is representable by the engine. Under
+[Brackit's XML character contract](https://github.com/sirixdb/brackit/blob/e6515a9ffa0a9565db7baa024b1a9a9c42ec63c0/src/main/java/io/brackit/query/function/fn/CodepointsToString.java#L68), U+0000–0008, U+000B–000C, U+000E–001F, unpaired surrogates, U+FFFE and
+U+FFFF MUST reject with `SirixClientError` before HTTP. This rule applies to
+inserted keys and values, finder criteria and projections, update keys and values,
+delete criteria and fields, and database/resource identifiers in generated queries.
 
 The characters no literal can carry, each measured against a 1.0 server:
 
@@ -355,7 +360,7 @@ the record is left untouched rather than corrupted.
 
 This affects only the operations that address a field by path — `updateByKey`,
 `deleteFieldsByKey`, `deleteField` and a projection. `insertOne`, `insertMany` and
-`updateMany` carry any name, because the first two use a computed key in a
+`updateMany` carry any XML-valid name, because the first two use a computed key in a
 constructor (which the server accepts) and the last iterates `bit:fields()` on the
 server, where the name never becomes part of a path.
 
@@ -458,8 +463,15 @@ contract test plus a live test.
 | TSC-206 | `POST /logout` revoking the current principal | `openapi.yaml` `logout` | `__tests__/auth.test.ts` |
 | TSC-207 | `PUT /{db}/{res}` create-or-replace preconditions: `createOnly` sends `If-None-Match: *`, `replaceOnly` sends `If-Match: *`; `201` on create and `200` on replace are both success; `412` is surfaced as a precondition failure | `REST-217`; `openapi.yaml` `createResource` | `__tests__/client.test.ts`, `__tests__/live/contract.live.test.ts` |
 | TSC-208 | Serialization parameters `maxChildren`, `numberOfNodes`, `prettyPrint`, `maxLevel` exposed on reads | `openapi.yaml` `getResource` | `__tests__/resource.test.ts` |
-| TSC-209 | `startResultSeqIndex` / `endResultSeqIndex` and `plan` / `planStage` on queries; an empty result is `{"rest":[]}` and MUST NOT be reported as a failure | `openapi.yaml` `QueryRequest`, `QueryResult`, `QueryResultWithPlan` | `__tests__/sirix.test.ts`, `__tests__/live/contract.live.test.ts` |
+| TSC-209 | `Sirix.query()` preserves the raw response body as a string, including plans; `Resource.query()` returns parsed JSON. `startResultSeqIndex` / `endResultSeqIndex` and `plan` / `planStage` on queries; an empty result is `{"rest":[]}` and MUST NOT be reported as a failure | `openapi.yaml` `QueryRequest`, `QueryResult`, `QueryResultWithPlan` | `__tests__/sirix.test.ts`, `__tests__/live/contract.live.test.ts` |
 | TSC-210 | History selectors `revisions`, `startRevision`, `endRevision` | `REST-207`; `openapi.yaml` `getHistory` | `__tests__/resource.test.ts`, `__tests__/live/contract.live.test.ts` |
+
+`Resource.delete(nodeId?, etag?)` and `Client.resourceDelete(db, type, resource,
+nodeId?, etag?)` MUST retain their positional arguments. A node ID of zero MUST
+remain a subtree delete. Only an absent or null node ID selects whole-resource
+deletion; omitting the token MUST NOT emit a literal `undefined` header. The
+existing `MetaType.KEYAndChild` member MUST retain its spelling and wire value
+`nodeKeyAndChildCount`.
 
 `Resource.exists()` and `JsonStore.exists()` MUST resolve false only for HTTP 404;
 authorization, server, and connection failures MUST reject.

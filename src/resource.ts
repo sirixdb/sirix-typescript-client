@@ -5,7 +5,6 @@ import {
     ContentType,
     CreateResourceParams,
     DBType,
-    DeleteParams,
     DiffParams,
     DiffResponse,
     HistoryParams,
@@ -324,17 +323,6 @@ export default class Resource {
     }
 
     /**
-     * Whether this resource issues conditional-write tokens — that is,
-     * whether it was created with a `hashType` other than `NONE`.
-     *
-     * Optimistic concurrency is unavailable when this is `false`, and writes
-     * are last-writer-wins.
-     */
-    public supportsPreconditions(): Promise<boolean> {
-        return this.getEtag().then(etag => etag !== undefined);
-    }
-
-    /**
      * `POST /{database}/{resource}` — insert `data` relative to `nodeId`.
      *
      * `insert` defaults to `asFirstChild`; the server requires a mode for
@@ -368,16 +356,13 @@ export default class Resource {
      * precondition as an update; the token is read first unless `etag` is
      * supplied.
      */
-    public async delete(deleteParams: DeleteParams = {}): Promise<Response> {
-        const {nodeId} = deleteParams;
+    public async delete(nodeId?: number | null, etag?: string | null): Promise<Response> {
         if (nodeId === undefined || nodeId === null) {
-            return this._client.resourceDelete(this.dbName, this.contentType, this.name, {});
+            return this._client.resourceDelete(this.dbName, this.contentType, this.name);
         }
-        const etag = deleteParams.etag === undefined
-            ? await this.getEtag(nodeId)
-            : deleteParams.etag;
+        const token = etag === undefined || etag === null ? await this.getEtag(nodeId) : etag;
         return this._client.resourceDelete(this.dbName, this.contentType,
-            this.name, {nodeId, etag});
+            this.name, nodeId, token);
     }
 }
 

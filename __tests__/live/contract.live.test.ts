@@ -172,7 +172,7 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
         test("a hashless resource issues no token and accepts an unconditional write", async () => {
             const resource = await freshResource("cw", '[{"a":1}]');
             await expect(resource.getEtag(2)).resolves.toBeUndefined();
-            await expect(resource.supportsPreconditions()).resolves.toBe(false);
+            await expect(resource.getEtag()).resolves.toBeUndefined();
             const res = await resource.update({nodeId: 2, data: JSON.stringify({z: 1})});
             expect(res.ok).toBe(true);
         });
@@ -186,7 +186,7 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
             // back unchanged, so nothing here asserts its shape.
             expect(typeof etag).toBe("string");
             expect(etag).not.toBe("");
-            await expect(resource.supportsPreconditions()).resolves.toBe(true);
+            await expect(resource.getEtag()).resolves.toEqual(expect.any(String));
             // Round-trip it explicitly: read the token, then write with it.
             const res = await resource.update({
                 nodeId: 2, data: JSON.stringify({z: 1}), etag
@@ -292,8 +292,12 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
         });
 
         test("a timestamp is refused by the server, so the client resolves dates", async () => {
-            const resource = await freshResource("diff2", '[{"a":1}]');
-            await resource.update({nodeId: 2, data: JSON.stringify({z: 1})});
+            const resource = db.resource("diff_dates");
+            await resource.create('[{"a":1}]', {commitTimestamp: "2026-01-01T00:00:00.000500Z"});
+            await resource.update({
+                nodeId: 2, data: JSON.stringify({z: 1}),
+                commitTimestamp: "2026-01-02T00:00:00.000500Z",
+            });
 
             const res = await raw(
                 `/${dbName}/${resource.name}/diff` +
@@ -302,13 +306,12 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
             expect(res.status).toBe(400);
             expect(JSON.parse(res.body).message).toContain("must be an integer");
 
-            // The client resolves dates through history and succeeds.
-            const commits = await resource.history();
-            const after = new Date(Date.parse(commits[0].revisionTimestamp) + 1000);
-            const diff = await resource.diff(new Date(
-                Date.parse(commits[commits.length - 1].revisionTimestamp)
-            ), after);
-            expect(diff["new-revision"]).toBeGreaterThan(diff["old-revision"]);
+            const diff = await resource.diff(
+                new Date("2026-01-01T00:00:00.001Z"), new Date("2026-01-02T00:00:00.001Z"));
+            expect(diff["old-revision"]).toBe(1);
+            expect(diff["new-revision"]).toBe(2);
+            await expect(resource.diff(new Date("2026-01-01T00:00:00.000Z"), 2))
+                .rejects.toBeInstanceOf(SirixClientError);
         });
 
         test("a date no revision precedes is refused by the client", async () => {
@@ -506,25 +509,27 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
 
     describe("queries (TSC-209)", () => {
         test("an empty result sequence is the rest envelope", async () => {
-            await expect(sirix.query({query: "for $i in (1,2) where $i gt 5 return $i"}))
-                .resolves.toEqual({rest: []});
+            const result = await sirix.query({query: "for $i in (1,2) where $i gt 5 return $i"});
+            expect(typeof result).toBe("string");
+            expect(JSON.parse(result)).toEqual({rest: []});
         });
 
         test("the result window selects a slice", async () => {
-            await expect(sirix.query({
+            const result = await sirix.query({
                 query: "for $i in (1,2,3,4) return $i",
                 startResultSeqIndex: 1,
                 endResultSeqIndex: 2,
-            })).resolves.toEqual({rest: [2, 3]});
+            });
+            expect(JSON.parse(result)).toEqual({rest: [2, 3]});
         });
 
         test("plan=true returns the results-and-plan wrapper", async () => {
             const resource = await freshResource("plan", '[{"a":1}]');
-            const result = await sirix.query({
+            const result = JSON.parse(await sirix.query({
                 query: `jn:doc('${dbName}','${resource.name}')`,
                 plan: true,
                 planStage: "optimized",
-            }) as { results: unknown, plan: unknown };
+            })) as { results: unknown, plan: unknown };
             expect(result.results).toBeDefined();
             expect(result.plan).toBeDefined();
         });
@@ -543,22 +548,25 @@ describeLive("live contract (TSC-101 … TSC-210)", () => {
         test("an empty document reads as an empty array, and as null once emptied", async () => {
             const resource = await freshResource("empty", "[]");
             await expect(resource.read()).resolves.toEqual([]);
-            await resource.delete({nodeId: 1});
+            await resource.delete(1);
             await expect(resource.read()).resolves.toBeNull();
         });
     });
 
     describe("deletes (TSC-105)", () => {
-        test("a subtree delete narrows the delete", async () => {
-            const resource = await freshResource("del", '[{"a":1},{"a":2}]');
-            const res = await resource.delete({nodeId: 2});
+        test("a positional subtree delete preserves the resource and its history", async () => {
+            const resource = await freshResource("del", '[{"a":1},{"a":2}]', "ROLLING");
+            const token = await resource.getEtag(2);
+            const res = await resource.delete(2, token);
             expect(res.status).toBe(204);
             await expect(resource.read()).resolves.toEqual([{a: 2}]);
+            const history = await resource.history();
+            expect(history.map(commit => commit.revision)).toEqual([2, 1]);
         });
 
         test("an unknown nodeId is a 404 and removes nothing", async () => {
             const resource = await freshResource("del2", '[{"a":1}]');
-            const err: ServerError = await resource.delete({nodeId: 999999})
+            const err: ServerError = await resource.delete(999999)
                 .then(() => {
                     throw new Error("expected a rejection");
                 }, e => e);
